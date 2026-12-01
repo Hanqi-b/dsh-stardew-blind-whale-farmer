@@ -590,6 +590,8 @@ namespace BlindWhaleFarmer
                 }
             int monsters = loc.characters.Count(c => c is Monster);
             sb.AppendLine($"矿洞第 {mine.mineLevel} 层，怪物 {monsters} 只。每5层可以坐电梯；敲碎石头有机会出现下楼梯。用 explore_mine 可以自动打怪、找楼梯、往下走；fight 只打附近的怪。");
+            var rewards = GameActions.MineChests(mine).Select(c => $"({c.tile.X},{c.tile.Y})").ToArray();
+            sb.AppendLine("本层未领取的奖励宝箱：" + (rewards.Length == 0 ? "无" : string.Join("、", rewards)));
             if (found.Count == 0)
                 sb.AppendLine("这一层还没有出现下楼梯，继续用镐敲石头（clear_area 或 use_tool pickaxe）。");
             foreach (var (p, what) in found.OrderBy(f => Util.Manhattan(f.p, pt)))

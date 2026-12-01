@@ -6,6 +6,7 @@ using StardewValley;
 using StardewValley.Locations;
 using StardewValley.Objects;
 using StardewValley.Tools;
+using StardewValley.TerrainFeatures;
 using xLocation = xTile.Dimensions.Location;
 
 namespace BlindWhaleFarmer
@@ -36,6 +37,8 @@ namespace BlindWhaleFarmer
         /// </summary>
         private static bool ClearableObstacle(Point p)
         {
+            if (AssetProtectionReason(Loc, p) != null)
+                return false;
             // 火山里的岩浆：用水壶浇一下就冷却成能走的石头（VolcanoDungeon.performToolAction），水壶要有水
             if (IsHotLava(Loc, p))
                 return VolcanoCanWithWater() >= 0;
@@ -57,7 +60,18 @@ namespace BlindWhaleFarmer
         /// <summary>清掉 p 上的障碍（她已经站在旁边）。maxHits 是最多挥几下；打怪时只挥一两下就回去重新判断。</summary>
         private IEnumerable<object> ClearObstacle(Point p, Outcome o, int maxHits = 12, bool stopOnThreat = true)
         {
+            var loc = Loc;
             var key = new Vector2(p.X, p.Y);
+            if (AssetProtectionReason(loc, p) is string protectedReason)
+            {
+                o.Fail($"({p.X},{p.Y}) 已保护：{protectedReason}");
+                yield break;
+            }
+            if (ClearingStopReason(loc) is string stop)
+            {
+                o.Fail(stop);
+                yield break;
+            }
             if (IsHotLava(Loc, p))
             {
                 int can = VolcanoCanWithWater();
@@ -78,6 +92,11 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             string name = obj.DisplayName;
+            if (!ClearableObstacle(p))
+            {
+                o.Fail($"({p.X},{p.Y}) 的{name}不是可安全清理的障碍");
+                yield break;
+            }
             if (IsGrabbable(obj))
             {
                 Face(p);
@@ -117,6 +136,23 @@ namespace BlindWhaleFarmer
             }
             for (int k = 0; k < maxHits && Loc.objects.ContainsKey(key); k++)
             {
+                if (ClearingStopReason(loc) is string strikeStop)
+                {
+                    o.Fail(strikeStop);
+                    yield break;
+                }
+                if (AssetProtectionReason(loc, p) != null || !loc.objects.TryGetValue(key, out var current)
+                    || !ReferenceEquals(current, obj))
+                {
+                    o.Fail($"({p.X},{p.Y}) 的障碍或保护状态发生变化，已停手");
+                    yield break;
+                }
+                if (Player.Items[tool] is Tool strikeTool && ClearingToolCost(strikeTool) > 0f
+                    && Player.Stamina - ClearingToolCost(strikeTool) < ClearingStaminaReserve)
+                {
+                    o.Fail("体力接近 10 点，停止清障");
+                    yield break;
+                }
                 if (stopOnThreat && (NearestThreat(2) != null || Player.health < Player.maxHealth * 0.4f))
                 {
                     o.Fail($"清{name}时有怪靠近", interruptedByThreat: true);
@@ -131,6 +167,79 @@ namespace BlindWhaleFarmer
                 o.Fail($"({p.X},{p.Y}) 的{name}打了 {maxHits} 下还没清掉");
             else
                 o.Succeed();
+        }
+
+        internal static bool ShouldClearPickupWeeds(int? normalSteps, int clearingSteps, bool hasWeeds) =>
+            hasWeeds && clearingSteps <= 24 && (!normalSteps.HasValue || normalSteps.Value - clearingSteps >= 4);
+
+        // 拾取路线清草至少省 4 步才使用；只割附近杂草，不扩展到石头、树枝、草地或任何资产。
+        private IEnumerable<object> ClearWeedsForPickup(GameLocation loc, List<Point> goals, Outcome o)
+        {
+            int scytheIndex = Util.FindTool<MeleeWeapon>(w => w.isScythe());
+            o.Fail("附近没有值得清草的拾取捷径");
+            if (scytheIndex < 0 || Player.Items[scytheIndex] is not MeleeWeapon scythe)
+                yield break;
+            var start = Player.TilePoint;
+            bool SafeWeed(Point p) => Util.Manhattan(p, start) <= 12 && AssetProtectionReason(loc, p) == null
+                && loc.objects.TryGetValue(p.ToVector2(), out var weed) && weed.IsWeeds()
+                && (!loc.terrainFeatures.TryGetValue(p.ToVector2(), out var tf) || tf is HoeDirt { crop: null });
+            for (int round = 0; round < 12; round++)
+            {
+                if (ClearingStopReason(loc) is string stop)
+                {
+                    o.Fail(stop);
+                    yield break;
+                }
+                var route = goals.Count > 0 ? Pathfinder.FindPath(loc, Player.TilePoint, goals, 4000, clearable: SafeWeed) : null;
+                if (route == null || route.Count > 25)
+                {
+                    o.Fail("附近没有可安全清草的拾取路线");
+                    yield break;
+                }
+                int block = route.FindIndex(1, SafeWeed);
+                if (round == 0)
+                {
+                    var normal = Pathfinder.FindPath(loc, Player.TilePoint, goals, 4000);
+                    if (!ShouldClearPickupWeeds(normal?.Count - 1, route.Count - 1, block >= 0))
+                    {
+                        o.Fail("附近清草不能明显缩短拾取路线");
+                        yield break;
+                    }
+                }
+                if (block < 0)
+                {
+                    foreach (var tick in WalkPath(route, o)) yield return tick;
+                    yield break;
+                }
+                if (block > 1)
+                {
+                    foreach (var tick in WalkPath(route.Take(block).ToList(), o)) yield return tick;
+                    if (!o.Ok) yield break;
+                }
+                var target = route[block];
+                foreach (var tick in Dismount()) yield return tick;
+                if (ClearingStopReason(loc) is string strikeStop)
+                {
+                    o.Fail(strikeStop);
+                    yield break;
+                }
+                if (!SafeWeed(target) || Util.Manhattan(Player.TilePoint, target) != 1)
+                {
+                    o.Fail("拾取路线上的杂草或保护状态发生变化");
+                    yield break;
+                }
+                // 定点回调避免挥镰波及路线两旁；每割一格都重新检查路径和保护状态。
+                Player.CurrentToolIndex = scytheIndex;
+                Face(target);
+                CutFieldTile(loc, target, scythe);
+                foreach (var tick in WaitTicks(6)) yield return tick;
+                if (loc.objects.ContainsKey(target.ToVector2()))
+                {
+                    o.Fail("拾取路线的杂草未清掉");
+                    yield break;
+                }
+            }
+            o.Fail("附近拾取路线的杂草超过本次清理上限");
         }
 
         /// <summary>
@@ -356,8 +465,14 @@ namespace BlindWhaleFarmer
         /// </summary>
         private IEnumerable<object> GoToAnyClearing(ICollection<Point> goals, Outcome o, string label)
         {
+            var loc = Loc;
             for (int round = 0, max = Loc is VolcanoDungeon ? 40 : 20; round < max; round++)
             {
+                if (ClearingStopReason(loc) is string stop)
+                {
+                    o.Fail(stop);
+                    yield break;
+                }
                 var me = Player.TilePoint;
                 if (goals.Contains(me))
                 {

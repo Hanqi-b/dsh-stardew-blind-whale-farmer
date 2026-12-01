@@ -2,9 +2,11 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using StardewModdingAPI;
 using StardewValley;
+using StardewValley.Locations;
 using InventoryEntry = System.ValueTuple<string, string, int, int>;
 
 namespace BlindWhaleFarmer
@@ -26,7 +28,7 @@ namespace BlindWhaleFarmer
     }
 
     /// <summary>把获得明细单独交给工具，在现有的提醒之后输出。</summary>
-    internal readonly record struct ActionCompletion(string Message, string InventoryNote = null);
+    internal readonly record struct ActionCompletion(string Message, string InventoryNote = null, JsonObject Effects = null);
 
     /// <summary>子协程用来回传结果的容器（子协程只 yield null 等待）。</summary>
     internal sealed class Outcome
@@ -67,6 +69,9 @@ namespace BlindWhaleFarmer
         private DateTime lastIdleOrActionEndUtc = DateTime.UtcNow;
         private bool currentTrackInventory;
         private InventoryEntry[] actionInventoryStart;
+        private ActionAccounting actionAccounting;
+        internal bool IsRecordingExpenses => actionAccounting != null;
+        internal void RecordGoldDebit(int before, int after) => actionAccounting?.RecordDebit(before, after);
         private InventoryEntry[] outsideInventoryBaseline;
         private InventoryEntry[] outsideInventoryChanges = Array.Empty<InventoryEntry>();
         private int currentTicks;
@@ -187,20 +192,26 @@ namespace BlindWhaleFarmer
 
         private readonly object lateLock = new();
         private string lateResult;
+        private JsonObject lateEffects;
 
         /// <summary>调用方等不及先拿到了“还在执行”的回复：动作做完后的结果先存着，下次 get_state 放在最前面。</summary>
-        public void StoreLateResult(string name, string result)
+        public void StoreLateResult(string name, string result, JsonObject effects = null)
         {
             lock (lateLock)
+            {
                 lateResult = $"{name}（{DateTime.Now:HH:mm:ss} 做完）：{result}";
+                lateEffects = effects;
+            }
         }
 
-        public string TakeLateResult()
+        public string TakeLateResult(out JsonObject effects)
         {
             lock (lateLock)
             {
                 string r = lateResult;
                 lateResult = null;
+                effects = lateEffects;
+                lateEffects = null;
                 return r;
             }
         }
@@ -314,6 +325,16 @@ namespace BlindWhaleFarmer
                 return;
             }
 
+            if (Context.IsWorldReady && !Context.IsMultiplayer && !Game1.player.UsingTool && !Game1.isWarping && !Game1.eventUp
+                && Game1.activeClickableMenu == null
+                && DayWorkPolicy.StopReason(currentName, Game1.timeOfDay, Game1.currentLocation is Farm or FarmHouse,
+                    Game1.player.Stamina) is string workStop)
+            {
+                Finish("失败：" + workStop);
+                Game1.player.Halt();
+                return;
+            }
+
             // 社区中心修复房间之类的过场：游戏冻结操作（freezeControls），这时走路会被我们直接设位置硬拖着走、卡在半路。
             // 动作开始前先等过场播完（最多 60 秒，不算进动作自己的时限）
             if (currentFreezeWait >= 0)
@@ -369,6 +390,8 @@ namespace BlindWhaleFarmer
                     {
                         actionInventoryStart = CaptureLocalInventory();
                         UpdateOutsideInventory(actionInventoryStart);
+                        if (Context.IsWorldReady && !Context.IsMultiplayer)
+                            actionAccounting = new ActionAccounting(currentName);
                     }
                     currentFactory = null;
                     current = factory().GetEnumerator();
@@ -432,6 +455,7 @@ namespace BlindWhaleFarmer
         {
             var tcs = currentTcs;
             string inventoryNote = null;
+            JsonObject effects = null;
             try
             {
                 try
@@ -455,6 +479,17 @@ namespace BlindWhaleFarmer
                 });
                 if (currentFactory == null)
                 {
+                    if (actionAccounting != null)
+                    {
+                        effects = Safe(() =>
+                        {
+                            var now = actionAccounting.TrackConsumption ? CaptureLocalInventory() : null;
+                            var consumed = now != null && actionInventoryStart != null
+                                ? InventoryDiff.Difference(actionInventoryStart, now) : null;
+                            return actionAccounting.Finish(consumed, message);
+                        });
+                        actionAccounting = null;
+                    }
                     try
                     {
                         currentAfterAction?.Invoke();
@@ -487,10 +522,11 @@ namespace BlindWhaleFarmer
                 currentFactory = null;
                 currentAfterAction = null;
                 actionInventoryStart = null;
+                actionAccounting = null;
                 currentTcs = null;
                 lastIdleOrActionEndUtc = DateTime.UtcNow;
             }
-            tcs?.TrySetResult(new ActionCompletion(message, inventoryNote));
+            tcs?.TrySetResult(new ActionCompletion(message, inventoryNote, effects));
             if (waitFollowers.Count > 0)
             {
                 string merged = message.StartsWith("成功：") ? "成功：（和同时发出的上一个 wait 合并成了一次）" + message.Substring(3) : message;

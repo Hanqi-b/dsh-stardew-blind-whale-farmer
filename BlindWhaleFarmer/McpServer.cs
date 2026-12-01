@@ -264,13 +264,17 @@ namespace BlindWhaleFarmer
                         return Error(id, -32602, "缺少工具名");
                     if (!InfoTools.Contains(name) && !ControlTools.Contains(name) && !mod.Tools.IsKnown(name))
                         return Error(id, -32602, $"没有叫 {name} 的工具");
-                    string text = await CallTool(name, p["arguments"] as JsonObject);
+                    JsonObject effects = null;
+                    string text = await CallTool(name, p["arguments"] as JsonObject, value => effects = value);
                     bool isError = !text.StartsWith("成功") && !InfoTools.Contains(name);
-                    return Result(id, new JsonObject
+                    var reply = new JsonObject
                     {
                         ["content"] = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text } },
                         ["isError"] = isError
-                    });
+                    };
+                    if (effects != null)
+                        reply["structuredContent"] = new JsonObject { ["action_effects"] = effects };
+                    return Result(id, reply);
                 }
                 default:
                     return Error(id, -32601, "Method not found: " + method);
@@ -425,7 +429,7 @@ namespace BlindWhaleFarmer
             return list;
         }
 
-        private async Task<string> CallTool(string name, JsonObject args)
+        private async Task<string> CallTool(string name, JsonObject args, Action<JsonObject> reportEffects)
         {
             if (ControlTools.Contains(name))
             {
@@ -496,8 +500,10 @@ namespace BlindWhaleFarmer
                         head.Add("【你的长期笔记】" + (string.IsNullOrWhiteSpace(mod.Agent?.Notes)
                             ? "（空。建议用 update_notes 写下目标和计划，换会话后也能接着玩）"
                             : mod.Agent.Notes.Trim()));
-                    if (mod.MainThread.TakeLateResult() is string late)
+                    if (mod.MainThread.TakeLateResult(out var lateEffects) is string late)
                         head.Insert(0, "【上一个动作的结果】" + late);
+                    if (lateEffects != null)
+                        reportEffects(lateEffects);
                     if (mod.MainThread.RunningSummary() is string running)
                         head.Insert(0, "【正在执行】" + running + "（做完前别的动作会被拒绝；做完的结果会出现在 get_state 最前面）");
                     if (head.Count > 0)
@@ -519,21 +525,27 @@ namespace BlindWhaleFarmer
                     if (!Tools.ReadOnlyTools.Contains(name))
                         mod.NoteAiPlayedCurrentSave();
                     mod.Hud.SetAction($"[MCP] {name} {argText}");
-                    var exec = mod.Tools.Execute(name, argText);
+                    JsonObject effects = null;
+                    var exec = mod.Tools.Execute(name, argText, value => effects = value);
                     // 不走 SSE 的客户端常见 60 秒就超时，超时后动作在游戏里接着跑、结果却丢了：
                     // 快到时先回一句“还在执行”和进度，做完的结果存起来，下次 get_state 放在最前面
                     if (!streamedCall.Value && await Task.WhenAny(exec, Task.Delay(EarlyReplyMs)).ConfigureAwait(false) != exec)
                     {
                         string toolName = name;
                         _ = exec.ContinueWith(t => mod.MainThread.StoreLateResult(toolName,
-                            t.Status == TaskStatus.RanToCompletion ? t.Result : "出错：" + t.Exception?.GetBaseException().Message));
+                            t.Status == TaskStatus.RanToCompletion ? t.Result : "出错：" + t.Exception?.GetBaseException().Message,
+                            effects));
                         string running = mod.MainThread.RunningSummary();
                         result = $"成功：{name} 还在游戏里执行，先回你一句免得调用超时（{running ?? "快做完了"}）。"
                             + "它做完后的结果会出现在下一次 get_state 的最前面【上一个动作的结果】里。现在用 get_state 看进度；"
                             + "它结束前别的动作会被拒绝（改主意了用 cancel_action 让它停下）";
                     }
                     else
+                    {
                         result = await exec.ConfigureAwait(false);
+                        if (effects != null)
+                            reportEffects(effects);
+                    }
                     mod.Hud.SetAction($"[MCP] {name} → {Shorten(result, 80)}");
                 }
             }

@@ -389,7 +389,7 @@ namespace BlindWhaleFarmer
         // 利用 clear_area 的分类，只接受单层、能定点处理的杂物。地上叠着机器/地板的格不动。
         private static string FieldSurface(GameLocation loc, Point p)
         {
-            if (!FieldGround(loc, p))
+            if (!FieldGround(loc, p) || RegisteredProtectionReason(loc, p) != null)
                 return "blocked";
             var v = p.ToVector2();
             loc.terrainFeatures.TryGetValue(v, out var tf);

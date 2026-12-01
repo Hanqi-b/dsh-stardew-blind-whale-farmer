@@ -60,6 +60,12 @@ partial class Program
         Check(Plan(500, Loadout(null, null, trap)).SequenceEqual(new[] { (4, 1) }), "鱼饵已够时直接补钓具");
         Check(Plan(21, Loadout(null, Offer(3, 5, 2))).SequenceEqual(new[] { (3, 2) }), "补饵量受缺口和库存限制");
         Check(Plan(0, current, iridium, fiberglass).Length == 0, "零预算不买收费装备");
+        var shortfall = actions.GetMethod("BaitPurchaseShortfall", flags);
+        int BaitMissing(int target, int carried, int stored) =>
+            (int)shortfall.Invoke(null, new object[] { target, carried, stored });
+        Check(BaitMissing(30, 36, 0) == 0, "已有鱼饵超过目标时不采购");
+        Check(BaitMissing(30, 12, 18) == 0, "箱内鱼饵补齐缺口时不采购");
+        Check(BaitMissing(30, 12, 5) == 13, "补饵只买扣除随身和箱内库存后的缺口");
 
         var args = schema.FirstOrDefault(t => t["function"]?["name"]?.GetValue<string>() == "prepare_fishing")?["function"]?["parameters"];
         Check(args?["required"] is JsonArray { Count: 0 } && args?["properties"] is JsonObject { Count: 4 } props

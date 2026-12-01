@@ -49,13 +49,13 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>有人说话也不从外面打断的工具：本身就在等人或者很短；钓鱼半路断了鱼竿还在水里，它自己在两竿之间停。</summary>
-        private static readonly HashSet<string> NoChatInterrupt = new() { "say", "set_mode", "reserve_items", "wait_chat", "follow", "propose", "sleep", "festival", "fish", "get_state", "get_guide", "map_info" };
+        private static readonly HashSet<string> NoChatInterrupt = new() { "say", "set_mode", "reserve_items", "wait_chat", "follow", "propose", "sleep", "festival", "fish", "get_state", "get_guide", "map_info", "retreat_mine" };
 
         /// <summary>会往背包里攒东西的工具：做完在外面背包快满时提醒一句“回农场会自动收纳”。</summary>
         private static readonly HashSet<string> LootTools = new() { "fish", "forage", "explore_mine", "fight", "move_to", "travel_to", "interact", "check_crab_pots", "collect_machines", "clear_area", "use_tool" };
 
-        /// <summary>打怪类工具：本来就会挨打，不因掉血中断。</summary>
-        private static readonly HashSet<string> CombatTools = new() { "fight", "explore_mine", "collect_walnuts" };
+        /// <summary>在动作内部处理掉血的工具。</summary>
+        private static readonly HashSet<string> CombatTools = new() { "fight", "explore_mine", "retreat_mine", "collect_walnuts" };
         private readonly Func<string, string> updateNotes;
 
         public JsonArray Schema { get; }
@@ -142,12 +142,32 @@ namespace BlindWhaleFarmer
                 j => () => a.HarvestCrops(OptInt(j, "max") ?? 300),
                 P("max", "integer", "最多收几株", false));
 
-            Add("clear_area", "清理矩形区域里的杂物：石头用镐、杂草和草用镰刀、树枝/树苗/树桩用斧头、远古斑点用锄头、枯死作物用镰刀（只清枯死不伤活作物）。默认不砍大树。一次最多60处（从最近开始）。不给坐标清周围（radius 默认 4）；all=true 清整张地图。", 400,
-                j => () => a.ClearArea(OptInt(j, "x1"), OptInt(j, "y1"), OptInt(j, "x2"), OptInt(j, "y2"), OptInt(j, "radius"), OptBool(j, "include_trees") ?? false, OptBool(j, "all") ?? false),
+            Add("clear_area", "批量清石头、杂草、树枝、普通树和树桩、远古斑点、枯死作物，按障碍自动换工具并跳过登记资产和活作物等设施。普通树连桩清，一次最多60处。不给坐标清周围；all=true 清整张地图。", 400,
+                j => () => a.ClearArea(OptInt(j, "x1"), OptInt(j, "y1"), OptInt(j, "x2"), OptInt(j, "y2"), OptInt(j, "radius"), OptBool(j, "include_trees") ?? true, OptBool(j, "all") ?? false),
                 P("x1", "integer", "左上 x（四个坐标都不给就清周围）", false), P("y1", "integer", "左上 y", false), P("x2", "integer", "右下 x", false), P("y2", "integer", "右下 y", false),
                 P("radius", "integer", "不给坐标时清周围几格（1~8），默认 4", false),
-                P("include_trees", "boolean", "是否也砍大树（很耗体力）", false),
+                P("include_trees", "boolean", "默认 true，统一处理普通成熟树和树桩。特殊情况下传 false 只清杂物。", false),
                 P("all", "boolean", "清整张地图（忽略坐标和 radius），每次从最近的清 60 处", false));
+
+            Add("protect_asset", "按当前地图与坐标登记要保留的资产，例如拟挂采集器的普通树和要留用的格子。规则随游戏存档保存。登记和查找共用 clear_area 的保护规则。", 10,
+                j => () => a.ProtectAsset(OptStr(j, "action") ?? "list", OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "reason")),
+                P("action", "string", "list 查看、add 登记、remove 取消指定", false),
+                P("x", "integer", "目标 x，add/remove 必填", false),
+                P("y", "integer", "目标 y，add/remove 必填", false),
+                P("reason", "string", "add 时写明资产用途", false));
+
+            Add("protect_tree", "管理当前地点要保留的树。给计划挂采集器的树按坐标记录理由，指定随游戏存档保存。果树和已有采集器的树自动避开。", 10,
+                j => () => a.ProtectTree(OptStr(j, "action") ?? "list", OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "reason")),
+                P("action", "string", "list 查看、add 指定保护、remove 解除指定", false),
+                P("x", "integer", "树的 x 坐标，add/remove 必填", false),
+                P("y", "integer", "树的 y 坐标，add/remove 必填", false),
+                P("reason", "string", "add 时写保留原因，例如准备挂树液采集器", false));
+
+            Add("fell_trees", "在明确的矩形工作区内砍普通树并清掉树桩。跳过活作物、果树、已挂采集器及明确保护的树。体力不足或树够不到时报告实际完成情况。", 400,
+                j => () => a.FellTrees(Int(j, "x1"), Int(j, "y1"), Int(j, "x2"), Int(j, "y2"), OptInt(j, "max") ?? 4),
+                P("x1", "integer", "范围起点 x"), P("y1", "integer", "范围起点 y"),
+                P("x2", "integer", "范围终点 x"), P("y2", "integer", "范围终点 y"),
+                P("max", "integer", "本次最多处理的树和树桩数量", false));
 
             Add("forage", "采集：把当前地图上的野生采集物（地图上的 *，季节野菜、贝壳、蘑菇、海草……）从最近的开始挨个走过去采了。不传 radius 就采整张地图，传了只采身边几格。背包装不下的跳过。", 300,
                 j => () => a.Forage(OptInt(j, "radius"), OptInt(j, "max") ?? 30),
@@ -231,11 +251,12 @@ namespace BlindWhaleFarmer
                 P("force", "boolean", "时间还早、走回农场来得及时，传送图腾：农场默认不让用（图腾留到深夜赶不回去时再用）；确实要现在用才传 true", false));
 
             Add("open_shop", "在商店所在地点打开商店界面（店主要在场、在营业时间）。不传 shop_id 就自动判断：SeedShop→杂货店，Blacksmith→铁匠，ScienceHouse→木匠，FishShop→鱼店，Saloon→酒吧，"
-                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。", 20,
+                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。"
+                + "复活节入场后、找彩蛋开始前，不传 shop_id 或传 Festival_EggFestival_Pierre 打开皮埃尔摊位，再 buy 草莓种子。沙漠节时在 DesertFestival 用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主英文内部名。", 60,
                 j => () => a.OpenShop(OptStr(j, "shop_id")),
                 P("shop_id", "string", "商店ID，可省略", false));
 
-            Add("buy", "在已打开的商店里购买。自己会做且材料够的东西、已读过的能力书会先拦下；真要买传 force=true。", 20,
+            Add("buy", "在已打开的商店里购买。买鱼饵时按鱼竿、背包和箱子的存量，最多补足默认总量 30 个；要设鱼饵目标总量用 prepare_fishing。自己会做且材料够的东西、已读过的能力书会先拦下；真要买传 force=true。", 20,
                 j => () => a.Buy(Str(j, "item"), OptInt(j, "count") ?? 1, OptBool(j, "force") ?? false),
                 P("item", "string", "商品名称或商店列表序号"), P("count", "integer", "数量", false),
                 P("force", "boolean", "强制购买（如会做也要买、或买已读能力书送人）", false));
@@ -247,7 +268,12 @@ namespace BlindWhaleFarmer
                 P("all", "boolean", "true = 卖光所有同名的（不写 count 本来就是这样，写了 count 又想卖光时用）", false),
                 P("force", "boolean", "收集包、任务要交的东西（标了【留着】）也照样卖（一般不要用）", false));
 
-            Add("craft", "用已学会的配方制作物品（如 Chest 宝箱、Scarecrow 稻草人、Basic Fertilizer 肥料）。recipe 参数就是要做的物品名，中英文都行，如 Chest / 宝箱。制作机器时会提示农场和背包里已有几台。", 20,
+            Add("craft_plan", "只读制作准备。省略 recipe 列已解锁配方；填精确配方名核对所需数量、背包、箱子和保留材料。", 20,
+                j => () => a.CraftPlan(OptStr(j, "recipe"), OptInt(j, "count") ?? 1),
+                P("recipe", "string", "精确配方名，中英文均可", false),
+                P("count", "integer", "计划制作次数", false));
+
+            Add("craft", "用已学会的配方制作物品（如 Chest 宝箱、Scarecrow 稻草人、Basic Fertilizer 肥料）。先用 craft_plan 核对材料。制作机器时会提示农场和背包里已有几台。", 20,
                 j => () => a.Craft(Str(j, "recipe"), OptInt(j, "count") ?? 1),
                 P("recipe", "string", "配方名（中英文都可以）"), P("count", "integer", "数量", false));
 
@@ -276,18 +302,18 @@ namespace BlindWhaleFarmer
             Add("leave_festival", "离开正在参加的节日（复活节、花舞节等）。节日里时间停止、普通的移动/干活工具都不能用；离开后游戏会把你送回去（时间按游戏规则推进）。", 320,
                 j => () => a.LeaveFestival());
 
-            Add("prepare_fishing", "从背包挑最好的鱼竿、装现有鱼饵和钓具。要采购就走到威利鱼店（FishShop）的柜台，按实际在售商品和预算，先升级鱼竿，再补鱼饵，最后给有槽的竿买一个钓具。"
+            Add("prepare_fishing", "从背包挑最好的鱼竿、装现有鱼饵和钓具。默认不花钱。给出正数预算才会去威利鱼店（FishShop）采购，鱼竿升级还须显式允许。按鱼竿、背包和箱子中的鱼饵存量补缺；箱子有饵时先取用。"
                 + "联机共用钱包时会先在游戏聊天报出金额和商品；AllowSpendSharedMoney 默认关闭，玩家在聊天同意后才传 confirm=true 再调用。游戏聊天发不出去就暂缓采购。", 240,
-                j => () => a.PrepareFishing(OptInt(j, "budget"), OptBool(j, "buy_rod") ?? true,
+                j => () => a.PrepareFishing(OptInt(j, "budget"), OptBool(j, "buy_rod") ?? false,
                     OptInt(j, "bait_count") ?? GameActions.DefaultFishingBaitCount, OptBool(j, "confirm") ?? false),
-                P("budget", "integer", "最多花多少金币；省略用当前余额，0 只配现有装备", false),
-                P("buy_rod", "boolean", "允许购买更好的鱼竿，默认 true", false),
-                P("bait_count", "integer", "鱼饵目标总数（算上已有鱼饵），0～999，默认 30", false),
+                P("budget", "integer", "最多花多少金币；默认 0，只配现有装备", false),
+                P("buy_rod", "boolean", "允许购买更好的鱼竿，默认 false", false),
+                P("bait_count", "integer", "鱼饵目标总数（鱼竿、背包、箱子合计），0～999，默认 30", false),
                 P("confirm", "boolean", "玩家已在游戏聊天里同意这笔共用钱包采购才传 true，默认 false", false));
 
-            Add("fish", "钓鱼：自动在附近找岸边、抛竿、等咬钩、提竿并完成钓鱼小游戏，连钓多次。需要背包里有鱼竿。每次抛竿约消耗 8 体力、几十分钟游戏时间。也可以指定站立坐标和朝向。装备不齐可以先用 prepare_fishing。", 900,
-                j => () => a.Fish(OptInt(j, "casts") ?? 5, OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "direction")),
-                P("casts", "integer", "抛竿次数 1~20，默认 5", false),
+            Add("fish", "钓鱼：自动在附近找岸边、抛竿、等咬钩、提竿并完成钓鱼小游戏。每批最多 4 竿，背包没空位时停止，结果报告剩余空格。也可以指定站立坐标和朝向。装备不齐先用 prepare_fishing 配现有装备。", 900,
+                j => () => a.Fish(OptInt(j, "casts") ?? GameActions.FishingMaxCasts, OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "direction")),
+                P("casts", "integer", "抛竿次数 1~4，默认 4", false),
                 P("x", "integer", "站立的 x（可省略，自动找）", false), P("y", "integer", "站立的 y", false),
                 P("direction", "string", "朝向 up/down/left/right（可省略）", false));
 
@@ -339,18 +365,30 @@ namespace BlindWhaleFarmer
                 j => () => a.CheckCrabPots(OptStr(j, "location")),
                 P("location", "string", "蟹笼所在地点（可省略=当前地点）", false));
 
-            Add("fight", "打附近的怪物：自动靠近、挥最好的武器，生命低时自动吃回血食物；没有食物会停下让你撤退。最长约 2 分钟。", 150,
+            Add("fight", "迎击附近的怪物，优先打已进入攻击范围的目标。矿洞内按当前威胁和掉血判断补给，无法维持安全余量时停止。最长约 2 分钟。", 150,
                 j => () => a.Fight(OptInt(j, "radius") ?? 12, OptInt(j, "min_health_percent") ?? 40),
-                P("radius", "integer", "多远以内的怪（格），默认 12", false),
-                P("min_health_percent", "integer", "生命低于百分之多少就吃东西，默认 40", false));
+                P("radius", "integer", "搜寻怪物的最大距离（格），默认 12；矿洞战斗仍限制追击", false),
+                P("min_health_percent", "integer", "调整生命余量的保守程度，默认 40；非矿洞维持原回血百分比阈值", false));
 
-            Add("explore_mine", "自动下矿洞：打附近的怪、用镐敲石头找楼梯、下楼，下够 levels 层或体力/生命/时间不够时停下。在矿洞外会先去矿洞入口；start_level 可用电梯直达（5 的倍数且到过）。出发前带上武器、镐子和回血食物。where=skull 去沙漠的骷髅洞穴（要有骷髅钥匙，会自己坐巴士过去；没有电梯，每次从第 1 层开始；遇到竖井、血量充足就跳，一次连降几层）。背包里有炸弹时，碰到一片值得炸的石头（罩住 2 个以上矿石/宝石，或 8 块以上石头；体力不到三成时 3 块就炸）会自己炸，炸完把掉的东西捡回来；骷髅洞穴里留 2 颗对付木乃伊。goal 会调整顺手挖矿和炸点偏好，炸矿门槛按节点总分折算（约等于两个常见矿点）；descent 先找楼梯，按石头数量决定要不要炸。", 900,
-                j => () => a.ExploreMine(OptInt(j, "levels") ?? 3, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal")),
-                P("levels", "integer", "这次往下走几层（1~20），默认 3", false),
+            Add("retreat_mine", "从普通矿洞或骷髅洞穴沿真实入口出口梯撤回农场。掉血时由撤退动作重判路径，补给只用于穿过危险区；实际到农场才返回成功。", 300,
+                _ => () => a.RetreatMine());
+
+            Add("explore_mine", "普通矿洞默认采集。带装备和食物，每段最多两层。先收安全的矿和掉落，需要时推进电梯、领箱或刷目标掉落。达到回程时刻或无法保持安全就调用 retreat_mine。", 900,
+                j => () => a.ExploreMine(OptInt(j, "levels") ?? 2, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal"),
+                    OptBool(j, "segmented") ?? true, OptInt(j, "return_by"), OptStr(j, "mode"),
+                    OptStr(j, "target"), OptInt(j, "target_floor"), OptBool(j, "urgent") ?? false, OptInt(j, "target_count")),
+                P("levels", "integer", "本段几层，默认 2。分段模式每次最多 2 层，到站再读状态", false),
                 P("start_level", "integer", "从哪层开始（电梯层，5 的倍数且到过；不传就坐电梯到你到过的最深电梯层，没解锁电梯则从第 1 层；想从头挖传 1；骷髅洞穴没有电梯，总是从第 1 层开始）", false),
                 P("where", "string", "mine=普通矿洞（默认），skull=骷髅洞穴（也认 skullcavern、skull cavern、desert、沙漠、骷髅洞），volcano=姜岛火山（往上走 0~9 层到火山口：自己敲石头、用水壶浇冷挡路的岩浆、踩机关开关开门；levels 最多 10；第 0 层入口和第 5 层能给水壶灌水）。人已经在沙漠/骷髅洞穴入口时默认 skull，在火山里或岛北时默认 volcano", false),
                 P("bombs", "integer", "这次最多用几颗炸弹炸石头（默认 5，0=不用炸弹；炸木乃伊不算在内）", false),
-                P("goal", "string", "balanced=均衡（默认）；descent=优先下楼，只挖顺路的高分矿；ore=找金属矿（铱>金>铁>铜）；coal=找煤矿和容易掉煤的石头；gems=找宝石和晶球", false));
+                P("goal", "string", "旧目标仍兼容：balanced、descent、ore、coal、gems。需要精确材料时用 mode=harvest 配 target", false),
+                P("segmented", "boolean", "默认 true，每段最多两层。普通矿洞新模式始终分段", false),
+                P("return_by", "integer", "开始撤离的游戏时刻，例 1530。整个矿洞行程共用截止时间，回程需另留时间", false),
+                P("mode", "string", "普通矿洞模式：harvest 采集（默认）、push 推进、claim 领箱、hunt 刷指定怪或掉落", false),
+                P("target", "string", "harvest 填目标物资，例如 copper、iron、coal，只挖当前层安全可达的匹配矿脉；要下楼另用 push。hunt 填怪物英文名或已知掉落，例如 slime、bat wing、bug meat", false),
+                P("target_floor", "integer", "push 或 claim 的目标楼层（1～120）；claim 在当前层也可填 target=chest", false),
+                P("urgent", "boolean", "仅限 push，明确赶目标楼层时跳过额外采集，默认 false", false),
+                P("target_count", "integer", "仅限 harvest，指定单种材料时按本段背包实际净增量达标收手", false));
 
             Add("use_bomb", "放炸弹：走到那格旁边放下，马上跑出爆炸范围，等它炸完再返回。不传坐标就自动挑：附近有倒地的木乃伊就炸它们（木乃伊倒地时只有炸弹能炸死），没有就按均衡模式的矿点评分和石头数量挑身边的炸点，炸完把掉出来的矿石宝石捡回来。爆炸范围是以炸弹为中心的正方形：樱桃炸弹半径 3、炸弹 5、超级炸弹 7；来不及跑出范围的位置不会放。fight 和 explore_mine 只剩倒地的木乃伊时也会自己用；explore_mine 碰到一片值得炸的石头也会自己炸。", 60,
                 j => () => a.UseBomb(OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "kind")),
@@ -583,7 +621,7 @@ namespace BlindWhaleFarmer
         public bool IsKnown(string name) => name is "update_notes" or "cancel_action" or "play_for" || specs.ContainsKey(name);
 
         /// <summary>只查信息、马上出结果的工具：内置 AI 在跑的时候 MCP 也能用（不占动作队列，不会打断它）。</summary>
-        public static readonly HashSet<string> ReadOnlyTools = new() { "gift_info", "bundle_info", "list_chests", "list_machines", "map_info", "museum_info", "storage_info" };
+        public static readonly HashSet<string> ReadOnlyTools = new() { "gift_info", "bundle_info", "list_chests", "list_machines", "map_info", "museum_info", "storage_info", "craft_plan" };
 
         /// <summary>在主线程上直接跑一个只读工具，取它的第一个结果；不经过动作队列。</summary>
         public string Peek(string name, string arguments)
@@ -612,17 +650,26 @@ namespace BlindWhaleFarmer
         /// <summary>本次游玩的时长限制（见 PlaySession）；为 null 时不限制。</summary>
         public PlaySession Session { get; set; }
 
-        public async Task<string> Execute(string name, string arguments)
+        public async Task<string> Execute(string name, string arguments, Action<JsonObject> reportEffects = null)
         {
             string inventoryNote = null;
-            string result = await ExecuteCore(name, arguments, note => inventoryNote = note).ConfigureAwait(false);
+            JsonObject effects = null;
+            string result = await ExecuteCore(name, arguments, note => inventoryNote = note,
+                value => effects = value).ConfigureAwait(false);
+            if (effects != null && reportEffects != null)
+            {
+                if (effects.ContainsKey("text"))
+                    effects["text"] = result;
+                reportEffects(effects);
+            }
             // 玩家说了“玩半小时”：每个动作后面写还剩几分钟，免得 AI 做完一件事就停下汇报
             if (Session != null && name is not ("play_for" or "update_notes" or "reserve_items") && Session.GoalReminder() is string goal)
                 result += "\n" + goal;
             return inventoryNote == null ? result : result + "\n这次拿到了：" + inventoryNote;
         }
 
-        private async Task<string> ExecuteCore(string name, string arguments, Action<string> reportInventory)
+        private async Task<string> ExecuteCore(string name, string arguments, Action<string> reportInventory,
+            Action<JsonObject> reportEffects)
         {
             JsonObject args;
             string jsonFixed = null;
@@ -660,7 +707,7 @@ namespace BlindWhaleFarmer
                 return Session.SetGoal(minutes ?? 0, days ?? 0);
             }
 
-            if (name is "list_machines" or "museum_info")
+            if (name is "list_machines" or "museum_info" or "craft_plan")
                 return await main.Invoke(() => StardewModdingAPI.Context.IsWorldReady
                     ? Peek(name, arguments) : "失败：游戏世界未就绪").ConfigureAwait(false);
 
@@ -702,7 +749,9 @@ namespace BlindWhaleFarmer
             bool stopOnScene = !InterfaceTools.Contains(name) && name is not ("festival" or "sleep");
             // 开田预览只读现场，跳过自动换装、领奖等动作后处理。
             bool fieldPreview = name == "prepare_field" && (OptStr(args, "mode") ?? "preview") == "preview";
-            bool trackInventory = !ReadOnlyTools.Contains(name) && !fieldPreview;
+            bool treeList = (name is "protect_tree" or "protect_asset")
+                && (OptStr(args, "action") ?? "list").Trim().Equals("list", StringComparison.OrdinalIgnoreCase);
+            bool trackInventory = !ReadOnlyTools.Contains(name) && !fieldPreview && !treeList;
             string equipped = null, claimed = null;
             Action afterAction = null;
             if (trackInventory && name != "sleep")
@@ -720,6 +769,7 @@ namespace BlindWhaleFarmer
             var completed = await main.RunAction(factory, maxSeconds, InterfaceTools.Contains(name), interruptOnDamage, name,
                 !InterfaceTools.Contains(name) && !NoChatInterrupt.Contains(name), stopOnScene, trackInventory, afterAction).ConfigureAwait(false);
             reportInventory(completed.InventoryNote);
+            reportEffects(completed.Effects);
             string result = completed.Message;
             if (name == "prepare_field" && !fieldPreview && result.StartsWith("失败") && !result.Contains("plan_id=")
                 && MainThread.Progress is string fieldStep && fieldStep.StartsWith("plan "))
