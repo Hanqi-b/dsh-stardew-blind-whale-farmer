@@ -853,7 +853,7 @@ namespace BlindWhaleFarmer
         /// 矿洞里还没拿空的宝箱（每 10 层的奖励箱、宝藏房的箱子）。它们放在 overlayObjects 里，
         /// 但 GameLocation.objects 是叠加了 overlayObjects 的字典，所以从 objects 里就能找到。
         /// </summary>
-        private static IEnumerable<(Point tile, Chest chest)> MineChests(GameLocation mine) =>
+        internal static IEnumerable<(Point tile, Chest chest)> MineChests(GameLocation mine) =>
             mine.objects.Pairs
                 .Where(p => p.Value is Chest c && !c.playerChest.Value && c.GetItemsForPlayer().Count > 0)
                 .Select(p => (new Point((int)p.Key.X, (int)p.Key.Y), (Chest)p.Value))
@@ -1272,6 +1272,10 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        internal static string MineStaminaPause(float stamina) => stamina < 15
+            ? $"体力剩 {(int)stamina}，低于 15 点，已暂停本段采矿。补充体力后按现场状态决定是否继续。"
+            : null;
+
         private static (string id, string name, int quality, int quantity)[] MineResourceSnapshot() =>
             InventoryDiff.Snapshot(Player.Items.Where(i => i != null)
                 .Select(i => (i.QualifiedItemId, i.DisplayName, i.Quality, i.Stack)));
@@ -1689,12 +1693,9 @@ namespace BlindWhaleFarmer
                         break;
                     }
                 }
-                if (Player.Stamina < 15)
+                if (MineStaminaPause(Player.Stamina) is string staminaPause)
                 {
-                    stop = "体力不够了";
-                    StopMineTrip(stop);
-                    if (mineTrip != null)
-                        stop = MineRetreatMessage(stop);
+                    stop = staminaPause;
                     break;
                 }
                 // 背包满了：敲出来的矿石、宝石捡不起来，再往下走就丢在这一层了
