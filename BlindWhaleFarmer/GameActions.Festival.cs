@@ -15,7 +15,7 @@ namespace BlindWhaleFarmer
 
         /// <summary>
         /// 节日里可以自由走动的时候（Event.playerControlSequence），允许 festival 工具走路、找人说话。
-        /// 只有 festival 工具运行期间打开，其他工具在节日里仍然被 Blocked 拦下。
+        /// 只在节日工具或专用摊位交互期间打开。
         /// </summary>
         private static bool festivalWalk;
 
@@ -29,6 +29,59 @@ namespace BlindWhaleFarmer
         private static bool FestivalFreeRoam() =>
             Game1.CurrentEvent is { isFestival: true } ev && ev.playerControlSequence
             && Game1.activeClickableMenu == null && !Game1.isWarping && !Game1.fadeToBlack;
+
+        private const string EggFestivalShopId = "Festival_EggFestival_Pierre";
+
+        private IEnumerable<object> OpenEggFestivalShop(Event festival, string shopId)
+        {
+            if (!string.IsNullOrWhiteSpace(shopId) && !string.Equals(shopId.Trim(), EggFestivalShopId, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return ActionResult.Fail($"复活节摊位用 open_shop shop_id={EggFestivalShopId}，也可不传 shop_id");
+                yield break;
+            }
+            if (Game1.activeClickableMenu is ShopMenu alreadyOpen && IsEggFestivalShop(alreadyOpen))
+            {
+                yield return ActionResult.Success("已打开复活节皮埃尔摊位：\n" + observer.DescribeMenu());
+                yield break;
+            }
+            if (!FestivalFreeRoam() || FestivalMainRunning(festival))
+            {
+                yield return ActionResult.Fail("请在复活节能自由走动、找彩蛋开始前开摊位。先处理当前界面");
+                yield break;
+            }
+
+            // 原版节日地图用 Shop shop，事件会把它解析为当前节日的商店。
+            var actions = new[] { $"OpenShop {EggFestivalShopId}", $"Shop {EggFestivalShopId}", "Shop shop", "OpenShop shop" };
+            if (FindCounter(Loc, actions) is not Point counter)
+            {
+                yield return ActionResult.Fail("当前复活节地图上找不到皮埃尔摊位的交互格");
+                yield break;
+            }
+
+            var outcome = new Outcome();
+            bool previousFestivalWalk = festivalWalk;
+            festivalWalk = true;
+            try
+            {
+                foreach (var step in OpenAtCounter(counter, EggFestivalShopId, outcome, festival))
+                    yield return step;
+            }
+            finally
+            {
+                festivalWalk = previousFestivalWalk;
+            }
+            if (outcome.Ok && Game1.activeClickableMenu is ShopMenu opened && IsEggFestivalShop(opened))
+            {
+                yield return ActionResult.Success("已打开复活节皮埃尔摊位：\n" + observer.DescribeMenu());
+                yield break;
+            }
+            if (outcome.Ok && Game1.activeClickableMenu is ShopMenu other && other.readyToClose())
+                other.exitThisMenu(playSound: false);
+            yield return ActionResult.Fail(outcome.Ok ? "摊位交互没有打开复活节皮埃尔商店" : outcome.Message);
+        }
+
+        private static bool IsEggFestivalShop(ShopMenu shop) => shop.ShopId is EggFestivalShopId
+            or "festival_spring13_Festival_EggFestival_Pierre";
 
         /// <summary>把对话框一页页点完；遇到选择题用 pick 选（返回 -1 表示不选、停下）。最多 maxTicks 帧。</summary>
         private static IEnumerable<object> ClickThroughDialogue(Func<DialogueBox, int> pick, int maxTicks = 900)
@@ -152,7 +205,10 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"没能进入{fest.Name}：{(o.Ok ? "节日没有开始" : o.Message)}");
                 yield break;
             }
-            yield return ActionResult.Success($"进入了{fest.Name}。节日里时间不走。{FestivalPeople()}"
+            string shopping = Game1.CurrentEvent.isSpecificFestival("spring13")
+                ? "先用 open_shop 打开皮埃尔摊位，用 buy 买草莓种子。"
+                : "";
+            yield return ActionResult.Success($"进入了{fest.Name}。节日里时间不走。{FestivalPeople()}{shopping}"
                 + "接下来：festival greet 和大家打招呼（加好感），再 festival start 找刘易斯开始主活动；不想参加主活动就 festival leave");
         }
 

@@ -72,6 +72,7 @@ namespace BlindWhaleFarmer
             transcriptPath = Path.Combine(helper.DirectoryPath, "logs", $"transcript-{DateTime.Now:yyyyMMdd-HHmmss}.log");
 
             PatchChat();
+            ActionAccounting.Install(MainThread, Monitor);
             chatInput = new ChatInput(Monitor);
             GameActions.Mode = GameActions.NormalizeMode(Config.CompanionMode);
             GameActions.AllowChat = Config.AllowChat;
@@ -486,6 +487,7 @@ namespace BlindWhaleFarmer
                 Observer.SampleScreen();
             if (MainThread.IsIdleRunning && (!ready || PlayerInControl || Agent.IsThinking || mcpPlaying || GameActions.ChatWantsAttention() || !GameActions.IsSafeForSocialBehavior(Game1.currentLocation, allowWarping: true)))
                 MainThread.CancelIdle(haltPlayer: ready);
+            Actions.UpdateMineTripGuard(ready);
             MainThread.Tick(ready);
             DateTime lastActivityUtc = MainThread.LastActivityEndedUtc;
             if (Mcp != null && Mcp.LastActivityUtc > lastActivityUtc)

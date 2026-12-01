@@ -52,5 +52,51 @@ partial class Program
         Check(Score("46", "descent") > 0 && Score("765", "descent") > 0
             && Score("751", "descent") == 0 && Score("BasicCoalNode0", "descent") == 0,
             "下楼目标：只有少数高价值节点得分");
+
+        var mine = (JsonObject)parameters["properties"];
+        Check(mine["mode"]["type"].GetValue<string>() == "string"
+            && mine["target"]["type"].GetValue<string>() == "string"
+            && mine["target_floor"]["type"].GetValue<string>() == "integer"
+            && mine["target_count"]["type"].GetValue<string>() == "integer"
+            && mine["urgent"]["type"].GetValue<string>() == "boolean"
+            && schema.Any(t => t["function"]["name"].GetValue<string>() == "retreat_mine"),
+            "矿洞工具注册四种模式、目标和专用撤退入口");
+
+        var mode = actions.GetMethod("ParseMineMode", flags);
+        object Mode(string text) => mode.Invoke(null, new object[] { text });
+        Check(Mode(null)?.ToString() == "Harvest" && Mode(" PUSH ")?.ToString() == "Push"
+            && Mode("claim")?.ToString() == "Claim" && Mode("hunt")?.ToString() == "Hunt" && Mode("unknown") == null,
+            "采矿模式缺省采集，可选推进、领奖和猎怪，拒绝未知模式");
+
+        var targeted = actions.GetMethod("IsTargetedMineHarvest", flags);
+        bool Targeted(string modeName, string material) => (bool)targeted.Invoke(null, new[] { Mode(modeName), material });
+        var matches = actions.GetMethod("MineStoneMatchesTarget", flags);
+        bool Matches(string id, string material) => (bool)matches.Invoke(null, new[] { id, Tier(id), material });
+        Check(Targeted("harvest", "copper") && !Targeted("harvest", "") && !Targeted("push", "copper")
+            && Matches("751", "copper") && !Matches("343", "copper") && !Matches("290", "copper")
+            && Matches("BasicCoalNode0", "coal") && !Matches("668", "coal") && !Matches("40", "coal"),
+            "定向采集只认目标矿脉，普通石头和概率掉煤石不充当目标矿");
+        var succeeded = actions.GetMethod("MineTargetHarvestSucceeded", flags);
+        bool Succeeded(int? count, int gained, int nodes) => (bool)succeeded.Invoke(null, new object[] { count, gained, nodes });
+        Check(!Succeeded(15, 1, 3) && Succeeded(15, 15, 3) && !Succeeded(null, 0, 0) && Succeeded(null, 0, 1),
+            "给出目标数量时以实际背包净增验收，只敲了矿脉不会虚报达标");
+
+        var reserve = actions.GetMethod("MineHealthReserve", flags);
+        int Reserve(int threats, int expected, int recent, bool retreat) =>
+            (int)reserve.Invoke(null, new object[] { 100, threats, expected, recent, retreat, 60 });
+        Check(Reserve(0, 0, 40, true) == 0, "撤退路上没有威胁，即使刚掉血也不用回满再走");
+        Check(Reserve(1, 12, 0, true) < Reserve(1, 12, 0, false)
+            && Reserve(2, 12, 20, true) > Reserve(1, 12, 0, true),
+            "撤退只留通过危险路段的余量，多怪和实际重击会提高余量");
+
+        var tripType = actions.GetNestedType("MineTripSafety", BindingFlags.NonPublic);
+        var trip = Activator.CreateInstance(tripType, nonPublic: true);
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var check = tripType.GetMethod("Check", instance);
+        tripType.GetMethod("RegisterReturnBy", instance).Invoke(trip, new object[] { 2200 });
+        object Stop(int hp, int time) => check.Invoke(trip, new object[] { hp, 100, time, true });
+        Check(Stop(59, 2100) == null && Stop(45, 2110) == null
+            && Stop(45, 2200) is string deadline && Equals(deadline, Stop(100, 2210)),
+            "血量低于六成不会锁死矿洞行程，到了截止时间才取消本趟");
     }
 }

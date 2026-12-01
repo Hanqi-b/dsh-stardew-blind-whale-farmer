@@ -65,11 +65,11 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
                 PrepareRodAttachments(rod);
-                int limit = Math.Min(budget ?? int.MaxValue, Math.Max(0, Player.Money));
+                int limit = Math.Min(budget ?? 0, Math.Max(0, Player.Money));
                 if (limit == 0 || (!buyRod && FishingBaitShortage(rod, baitCount) == 0 && !FishingTackleMissing(rod)))
                 {
                     yield return rod == null ? ActionResult.Fail("背包里没有鱼竿，预算或余额为 0")
-                        : ActionResult.Success(FishingEquipmentSummary(rod) + (limit == 0 ? "。预算或余额为 0，本次没有采购" : "。背包里的装备已配好"));
+                        : ActionResult.Success(FishingEquipmentSummary(rod) + (limit == 0 ? "。预算或余额为 0，本次没有采购" : "。按现有库存无需采购"));
                     yield break;
                 }
 
@@ -169,7 +169,7 @@ namespace BlindWhaleFarmer
                     // 前一笔买完后商品可能移出列表，重新找 buy 用的序号。
                     int slot = shop.forSale.Where(shop.itemPriceAndStock.ContainsKey).ToList().IndexOf(item);
                     ActionResult bought = null;
-                    foreach (var step in Buy(slot.ToString(), offer.Count, force: true))
+                    foreach (var step in Buy(slot.ToString(), offer.Count, force: true, baitTarget: baitCount))
                     {
                         if (step is ActionResult result)
                             bought = result;
@@ -219,20 +219,29 @@ namespace BlindWhaleFarmer
         {
             foreach (var item in Player.Items)
             {
-                if (item is SObject obj && obj.Category == category && rod.canThisBeAttached(obj))
+                if (item is SObject obj && obj.Category == category && (rod == null || rod.canThisBeAttached(obj)))
                     yield return obj;
                 if (item is FishingRod other && other != rod)
                     foreach (var accessory in other.attachments)
-                        if (accessory?.Category == category && rod.canThisBeAttached(accessory))
+                        if (accessory?.Category == category && (rod == null || rod.canThisBeAttached(accessory)))
                             yield return accessory;
             }
         }
 
         private static int FishingBaitOwned(FishingRod rod) =>
-            (rod.GetBait()?.Stack ?? 0) + FishingAccessories(rod, SObject.baitCategory).Sum(item => item.Stack);
+            (rod?.GetBait()?.Stack ?? 0) + FishingAccessories(rod, SObject.baitCategory).Sum(item => item.Stack);
+
+        private static int FishingBaitStored(FishingRod rod) => AllChests()
+            .SelectMany(storage => storage.chest.GetItemsForPlayer())
+            .OfType<SObject>()
+            .Where(item => item.Category == SObject.baitCategory && (rod == null || rod.canThisBeAttached(item)))
+            .Sum(item => item.Stack);
+
+        internal static int BaitPurchaseShortfall(int target, int carried, int stored) =>
+            Math.Max(0, target - carried - stored);
 
         private static int FishingBaitShortage(FishingRod rod, int count) =>
-            rod?.CanUseBait() == true ? Math.Max(0, count - FishingBaitOwned(rod)) : 0;
+            rod?.CanUseBait() == true ? BaitPurchaseShortfall(count, FishingBaitOwned(rod), FishingBaitStored(rod)) : 0;
 
         private static bool FishingTackleMissing(FishingRod rod) =>
             rod?.CanUseTackle() == true && rod.GetTackle().All(t => t == null)
@@ -278,7 +287,12 @@ namespace BlindWhaleFarmer
                 return "背包里没有鱼竿";
             string summary = $"当前鱼竿 {rod.DisplayName}";
             if (rod.CanUseBait())
-                summary += $"，已装鱼饵 {rod.GetBait()?.Stack ?? 0} 个（背包和鱼竿合计 {FishingBaitOwned(rod)} 个）";
+            {
+                int stored = FishingBaitStored(rod);
+                summary += $"，已装鱼饵 {rod.GetBait()?.Stack ?? 0} 个（背包和鱼竿合计 {FishingBaitOwned(rod)} 个，箱子里另有 {stored} 个）";
+                if (stored > 0)
+                    summary += "，需要时先用 list_chests 查看位置，再用 take_items 补给";
+            }
             if (rod.CanUseTackle())
                 summary += "，钓具 " + (rod.GetTackle().FirstOrDefault(t => t != null)?.DisplayName ?? "未装");
             return summary;

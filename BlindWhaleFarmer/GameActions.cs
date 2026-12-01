@@ -330,8 +330,14 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>走到 goals 里任意一格。</summary>
-        private IEnumerable<object> GoToAny(ICollection<Point> goals, Outcome o, string what)
+        private IEnumerable<object> GoToAny(ICollection<Point> goals, Outcome o, string what, bool retreating = false)
         {
+            if (retreating)
+            {
+                foreach (var s in RetreatGoToAny(goals, o, what))
+                    yield return s;
+                yield break;
+            }
             // 上一段传送还没淡入完就先等它（最多 30 秒）：联机时农场工人进主机没加载过的地图（比如 SVE 的新地点），
             // 要等主机把地图发过来，比 TakeExit 等的 10 秒长。以前这里直接报“正在切换场景”，人其实已经到了
             if (Game1.isWarping || Game1.fadeToBlack || Game1.locationRequest != null)
@@ -598,8 +604,16 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>走到目标格旁边（上下左右之一）并面向目标。prefer 为优先站立的格子。</summary>
-        private IEnumerable<object> GoAdjacent(Point target, Outcome o, Point? prefer = null)
+        private IEnumerable<object> GoAdjacent(Point target, Outcome o, Point? prefer = null, bool retreating = false)
         {
+            if (retreating)
+            {
+                foreach (var s in RetreatGoToAny(Pathfinder.AdjacentStandTiles(Loc, target), o, $"({target.X},{target.Y}) 旁边"))
+                    yield return s;
+                if (o.Ok)
+                    Face(target);
+                yield break;
+            }
             var me = Player.TilePoint;
             if (Util.Manhattan(me, target) == 1)
             {
@@ -657,15 +671,35 @@ namespace BlindWhaleFarmer
                 o.Fail("背包里没有这个工具");
                 yield break;
             }
-            if (tool is not MeleeWeapon && Player.Stamina <= 2f)
+            if (ProtectedToolTarget(Loc, target, tool) is string protectedTarget)
             {
-                o.Fail("体力快耗尽了，先吃东西或者去睡觉");
+                o.Fail(protectedTarget);
                 yield break;
+            }
+            if (tool is Axe or Pickaxe or Hoe or WateringCan)
+            {
+                float cost = tool is WateringCan && Loc.CanRefillWateringCanOnTile(target.X, target.Y)
+                    ? 0f : ClearingToolCost(tool, Math.Min(power, tool.UpgradeLevel));
+                if (cost > 0f && Player.Stamina - cost < ClearingStaminaReserve)
+                {
+                    o.Fail("本次工具动作会让体力低于约 10 点，先吃东西或者收工睡觉");
+                    yield break;
+                }
             }
 
             Player.CurrentToolIndex = toolIndex;
             Face(target);
             Player.lastClick = new Vector2(target.X * 64 + 32, target.Y * 64 + 32);
+
+            if (tool is MeleeWeapon safeScythe && safeScythe.isScythe() && HasProtectedTreeNear(Loc, target))
+            {
+                // 镰刀原版会扫到相邻资产；附近只分派目标格的原版命中回调。
+                CutFieldTile(Loc, target, safeScythe);
+                foreach (var tick in WaitTicks(6))
+                    yield return tick;
+                o.Succeed();
+                yield break;
+            }
 
             if (tool is MeleeWeapon weapon)
             {
@@ -811,7 +845,7 @@ namespace BlindWhaleFarmer
             else if (clutter > 0)
                 next = "下一步：先用 clear_area 清理杂物后再 till_area";
             else if (obstacles > 0)
-                next = "下一步：砍大树用 clear_area include_trees=true（大树桩大石头需升级斧镐），或另挑空地 till_area";
+                next = "下一步：砍普通树用 fell_trees 明确圈定矩形（会连树桩清完，保留保护树和果树；大树桩大石头需升级斧镐），或另挑空地 till_area";
             else
                 next = "下一步：换一片可开垦的泥土地（或扩大 x1,y1,x2,y2 范围）再 till_area";
             return string.Join("，", parts) + "；" + next;
@@ -1072,7 +1106,7 @@ namespace BlindWhaleFarmer
         }
 
         /// <param name="askBeforeDetour">近路被挡时停下来让 AI 选开路还是绕路（travel_to 用）。默认直接绕：回家睡觉、去节日这些顺路的走法没工夫停下来选。</param>
-        private IEnumerable<object> TravelInner(string name, Outcome o, bool exactName = false, bool askBeforeDetour = false)
+        private IEnumerable<object> TravelInner(string name, Outcome o, bool exactName = false, bool askBeforeDetour = false, bool retreating = false)
         {
             horseNote = null;
             string homeNote = null;
@@ -1080,17 +1114,17 @@ namespace BlindWhaleFarmer
             {
                 var destination = name.Trim() == "回家" ? ResolveSleepHome() : ResolveAiHome();
                 homeNote = destination.note;
-                foreach (var s in TravelCore(destination.house.NameOrUniqueName, o, exactName: true, askBeforeDetour))
+                foreach (var s in TravelCore(destination.house.NameOrUniqueName, o, exactName: true, askBeforeDetour, retreating))
                     yield return s;
                 if (!o.Ok && destination.configured && Game1.activeClickableMenu == null && !Game1.eventUp)
                 {
                     homeNote = $"走不到设置的家 {destination.house.NameOrUniqueName}（{o.Message}），改回游戏登记的家";
-                    foreach (var s in TravelCore(Utility.getHomeOfFarmer(Player).NameOrUniqueName, o, exactName: true, askBeforeDetour))
+                    foreach (var s in TravelCore(Utility.getHomeOfFarmer(Player).NameOrUniqueName, o, exactName: true, askBeforeDetour, retreating))
                         yield return s;
                 }
             }
             else
-                foreach (var s in TravelCore(name, o, exactName, askBeforeDetour))
+                foreach (var s in TravelCore(name, o, exactName, askBeforeDetour, retreating))
                     yield return s;
             // 骑着马到了（或者半路停下）：先下马，不然接下来用工具、开箱子、捡东西都不行
             if (Player.isRidingHorse())
@@ -1112,7 +1146,7 @@ namespace BlindWhaleFarmer
             }
         }
 
-        private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour)
+        private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour, bool retreating = false)
         {
             // exactName：name 已经是游戏里的地点名（比如跟着主机进他的 FarmHouse），不要再换成自己的小屋
             var target = exactName ? Game1.getLocationFromName(name) : ResolveLocation(name);
@@ -1180,7 +1214,7 @@ namespace BlindWhaleFarmer
                 // 矿洞每层都是临时地图，地图上没有出口，只能从入口梯子出去
                 if (Loc is MineShaft mine)
                 {
-                    foreach (var s in LeaveMine(mine, o))
+                    foreach (var s in LeaveMine(mine, o, retreating))
                         yield return s;
                     if (!o.Ok)
                         yield break;
@@ -1255,15 +1289,16 @@ namespace BlindWhaleFarmer
                 }
                 string exitFrom = Loc.NameOrUniqueName;
                 // 马在附近、路又远就骑上（骑到门口，进门、坐车之前在 TakeExit 里下马）
-                foreach (var s in MaybeMountHorse(route))
-                    yield return s;
+                if (!retreating)
+                    foreach (var s in MaybeMountHorse(route))
+                        yield return s;
                 // 这个出口是唯一的路（比如森林去秘密森林）：被新长出来的石头、树枝、杂草挡住时没法绕，就边走边清
                 bool onlyRoute = Exits.PlanRoute(Loc, routeTarget,
                     new HashSet<string>(blockedExits) { Exits.ExitKey(exitFrom, route[0]) }, avoidFest) is not { Count: > 0 };
-                foreach (var s in TakeExit(route[0], o, onlyRoute))
+                foreach (var s in TakeExit(route[0], o, onlyRoute && !retreating, retreating))
                     yield return s;
                 // 火山里被矮人机关门挡住（比如从火山口的捷径下来，第 0 层的门要踩旁边的开关才开）：踩亮走得到的开关，再走一次
-                if (!o.Ok && o.Message.StartsWith("找不到通往") && Loc is StardewValley.Locations.VolcanoDungeon vdTravel && !triedVolcanoSwitches.Contains(exitFrom))
+                if (!retreating && !o.Ok && o.Message.StartsWith("找不到通往") && Loc is StardewValley.Locations.VolcanoDungeon vdTravel && !triedVolcanoSwitches.Contains(exitFrom))
                 {
                     triedVolcanoSwitches.Add(exitFrom);
                     int pressed = 0;
@@ -1375,11 +1410,11 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>走到这一层的入口梯子，选“离开矿井”（回到矿洞入口或骷髅洞穴入口）。</summary>
-        private IEnumerable<object> LeaveMine(MineShaft mine, Outcome o)
+        private IEnumerable<object> LeaveMine(MineShaft mine, Outcome o, bool retreating = false)
         {
             var below = mine.tileBeneathLadder;
             var ladder = new Point((int)below.X, (int)below.Y - 1);
-            foreach (var s in GoAdjacent(ladder, o))
+            foreach (var s in GoAdjacent(ladder, o, retreating: retreating))
                 yield return s;
             if (!o.Ok)
             {
@@ -1410,7 +1445,7 @@ namespace BlindWhaleFarmer
         }
 
         /// <param name="clearIfBlocked">没有别的路线时：普通寻路走不到出口，就清掉路上的石头、树枝、杂草再走（树、大石头不清）。</param>
-        private IEnumerable<object> TakeExit(Exit e, Outcome o, bool clearIfBlocked = false)
+        private IEnumerable<object> TakeExit(Exit e, Outcome o, bool clearIfBlocked = false, bool retreating = false)
         {
             var from = Loc;
             switch (e.Kind)
@@ -1436,9 +1471,9 @@ namespace BlindWhaleFarmer
                         o.Fail($"找不到通往去 {e.Target} 的出口的路（出口 ({tile.X},{tile.Y}) 附近不可通行）");
                         yield break;
                     }
-                    foreach (var s in GoToAny(goals, o, $"去 {e.Target} 的出口"))
+                    foreach (var s in GoToAny(goals, o, $"去 {e.Target} 的出口", retreating))
                         yield return s;
-                    if (!o.Ok && (clearIfBlocked || from is VolcanoDungeon) && o.Message.StartsWith("找不到通往") && Loc == from)
+                    if (!retreating && !o.Ok && (clearIfBlocked || from is VolcanoDungeon) && o.Message.StartsWith("找不到通往") && Loc == from)
                     {
                         string why = o.Message;
                         var cleared = new Outcome();
@@ -1488,7 +1523,7 @@ namespace BlindWhaleFarmer
                 }
                 case ExitKind.Door:
                 {
-                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1)))
+                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1), retreating))
                         yield return s;
                     if (!o.Ok)
                         yield break;
@@ -1529,7 +1564,7 @@ namespace BlindWhaleFarmer
                 }
                 case ExitKind.BuildingDoor:
                 {
-                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1)))
+                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1), retreating))
                         yield return s;
                     if (!o.Ok)
                         yield break;
@@ -1548,7 +1583,7 @@ namespace BlindWhaleFarmer
                         foreach (var s in Dismount())
                             yield return s;
                         // 沙漠的巴士：踩到车门那格就弹出问题，走路会被这个界面打断，所以不看走路的结果，看问题出来没有
-                        foreach (var s in GoToAny(new List<Point> { e.Tile }, o, $"去 {e.Target} 的{(Exits.IsBoat(e) ? "船" : "巴士")}"))
+                        foreach (var s in GoToAny(new List<Point> { e.Tile }, o, $"去 {e.Target} 的{(Exits.IsBoat(e) ? "船" : "巴士")}", retreating))
                             yield return s;
                         if (!o.Ok && Game1.activeClickableMenu is not DialogueBox { isQuestion: true })
                             yield break;
@@ -1556,7 +1591,7 @@ namespace BlindWhaleFarmer
                     }
                     else
                     {
-                        foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1)))
+                        foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1), retreating))
                             yield return s;
                         if (!o.Ok)
                             yield break;
@@ -1584,7 +1619,7 @@ namespace BlindWhaleFarmer
                 case ExitKind.Minecart:
                 {
                     // 走到矿车旁边，直接按游戏选好目的地后的做法传送（跳过选站菜单；有票价就扣钱）
-                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1)))
+                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1), retreating))
                         yield return s;
                     if (!o.Ok)
                         yield break;
@@ -2980,7 +3015,7 @@ namespace BlindWhaleFarmer
                 .Select(p => (p, what: HoleName(loc, p))).ToList();
             if (holes.Count > 0)
                 msg += "；区域里有 " + holes.Count + " 格永久障碍没开出来：" + string.Join("、", holes.GroupBy(h => h.what).Select(g => $"{g.Key} {string.Join(" ", g.Take(4).Select(h => $"({h.p.X},{h.p.Y})"))}{(g.Count() > 4 ? "…" : "")}"))
-                    + "（树要砍就 clear_area include_trees=true；大树桩、大石头要升级过的斧头镐子）";
+                    + "（普通树要砍就 fell_trees 明确圈定矩形；大树桩、大石头要升级过的斧头镐子）";
             yield return opened > 0 ? ActionResult.Success(msg + (err != null ? "；部分失败：" + err : "") + emptyFieldNote) : ActionResult.Fail(msg + (err != null ? "；" + err : ""));
         }
 
@@ -3213,7 +3248,7 @@ namespace BlindWhaleFarmer
                 msg += $"。这里有 {thirsty} 株没浇水（包括刚种的），今天浇了才算长一天：water_crops";
             if (done == 0 && err == null)
                 err = "没有能种的耕地" + (loc is Farm && SuggestFieldExpansion(loc) is string ext ? "，" + ext : "");
-            yield return done > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + "；" + err);
+            yield return done > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + (err != null ? "；" + err : ""));
         }
 
         private IEnumerable<object> RefillWateringCan(int canIdx, Outcome o)
@@ -3426,7 +3461,7 @@ namespace BlindWhaleFarmer
             int left = loc.terrainFeatures.Pairs.Count(p => p.Value is HoeDirt hd && Observer.NeedsWater(hd));
             int done = tiles.Count - tiles.Count(Thirsty);
             string msg = bowlMsg + $"浇了 {done} 株{(charged > 0 ? $"（蓄力 {charged} 次）" : "")}，还剩 {left} 株没浇，剩余体力 {(int)Player.Stamina}";
-            yield return done > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + "；" + err);
+            yield return done > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + (err != null ? "；" + err : ""));
         }
 
         /// <summary>
@@ -3732,7 +3767,7 @@ namespace BlindWhaleFarmer
             var o = new Outcome();
             for (int round = 0; round < 40; round++)
             {
-                if (Loc != loc || Blocked(out _))
+                if (ClearingStopReason(loc) != null)
                     break;
                 var pending = loc.debris.Where(d => IsPickupDebris(d) && !skip.Contains(d) && area.Contains(DebrisTile(d))).ToList();
                 var full = pending.Where(d => !CanAccept(d)).ToList();
@@ -3754,8 +3789,11 @@ namespace BlindWhaleFarmer
                         ? new List<Point> { tile }
                         // 落在墙根、石头上走不到：人身边 2 格（128 像素，Farmer.GetAppliedMagneticRadius 的最小值）内的东西会自己飞过来，站到 2 格内就行
                         : Pathfinder.NearestStandTiles(loc, tile, 2);
-                    foreach (var s in GoToAny(goals, o, "掉落物"))
-                        yield return s;
+                    foreach (var tick in ClearWeedsForPickup(loc, goals, o))
+                        yield return tick;
+                    if (!o.Ok && ClearingStopReason(loc) == null)
+                        foreach (var tick in GoToAny(goals, o, "掉落物"))
+                            yield return tick;
                     if (!o.Ok)
                     {
                         skip.Add(target);
@@ -3775,6 +3813,7 @@ namespace BlindWhaleFarmer
         /// <summary>不给坐标时清自己周围（左右上下各 radius 格）；坐标只给了一半算参数错误。</summary>
         public IEnumerable<object> ClearArea(int? x1, int? y1, int? x2, int? y2, int? radius, bool includeTrees, bool all = false)
         {
+            // 默认参数由工具入口统一包含普通树；显式 false 与内部开田仍保留窄范围清障。
             if (all)
             {
                 // 整张地图：从离自己最近的开始清 60 处
@@ -3842,6 +3881,8 @@ namespace BlindWhaleFarmer
                 if (onlyTiles != null && !onlyTiles.Contains(p))
                     continue;
                 var v = new Vector2(p.X, p.Y);
+                if (TreeProtectionReason(loc, p) != null)
+                    continue;
                 var (ch, _, _) = Observer.ClassifyFeature(loc, v);
                 bool inSprinkler = sprinklerOnly || (sprinklerTiles != null && sprinklerTiles.Contains(p));
                 if (sprinklerOnly || (strictSprinklerRules && inSprinkler))
@@ -3860,9 +3901,9 @@ namespace BlindWhaleFarmer
                     case '?': if (hoe >= 0) jobs.Add((p, ch, hoe, 2)); break;
                     case 'd': jobs.Add((p, ch, scythe >= 0 ? scythe : axe >= 0 ? axe : pick, 2)); break;
                     case '"': if (ShouldCutGrassInClearArea(wholeMap, inSprinkler)) TryAddJob(p, ch, scythe, 2, "scythe"); break; // 清整张图时不割范围外的草：草是牲口的干草来源；洒水器覆盖范围内可割
-                    case 't': if (axe >= 0) jobs.Add((p, ch, axe, 8)); break; // 长到第 3、4 阶段的树苗有 10 点血，初始斧头一下 2 点，要 5 下
-                    case 'S': if (axe >= 0) jobs.Add((p, ch, axe, 10)); break;
-                    case 'T': if (includeTrees && axe >= 0) jobs.Add((p, ch, axe, 25)); break;
+                    case 't':
+                    case 'S': TryAddJob(p, ch, axe, 40, "axe"); break;
+                    case 'T': if (includeTrees) TryAddJob(p, ch, axe, 40, "axe"); break;
                 }
             }
             jobs.RemoveAll(j => j.tool < 0);
@@ -3883,8 +3924,8 @@ namespace BlindWhaleFarmer
                     .ToList();
                 if (clumps.Count > 0)
                     notes.Add($"有 {clumps.Count} 处大型障碍物 R（大树桩/大原木/大石头等，需升级斧头或镐子用 use_tool 逐个清理）：{Util.Coords(clumps, 8)}");
-                if (left.Contains('T') && !includeTrees)
-                    notes.Add("有树，要砍就加 include_trees");
+                if (left.Contains('T'))
+                    notes.Add("有成熟树；砍普通树请用 fell_trees 明确圈定矩形，保护树和果树保留");
                 yield return ActionResult.Success("区域内没有可以清理的东西" + (notes.Count > 0 ? "（" + string.Join("；", notes) + "）" : ""));
                 yield break;
             }
@@ -3892,11 +3933,18 @@ namespace BlindWhaleFarmer
             var me0 = Player.TilePoint;
             jobs = jobs.OrderBy(j => Util.Manhattan(j.p, me0)).Take(60).ToList();
             var order = Util.NearestOrder(Player.TilePoint, jobs.Select(j => j.p));
-            int cleared = 0, deadCleared = 0, unreachable = 0;
+            int cleared = 0, deadCleared = 0, treesCleared = 0, unreachable = 0, budgetSkipped = 0;
             string err = null;
             var o = new Outcome();
             foreach (var p in order)
             {
+                if (ClearingStopReason(loc) is string batchStop)
+                {
+                    err = batchStop;
+                    break;
+                }
+                if (TreeProtectionReason(loc, p) != null)
+                    continue;
                 var job = jobs.First(j => j.p == p);
                 var v = new Vector2(p.X, p.Y);
                 var (curCh, _, _) = Observer.ClassifyFeature(loc, v);
@@ -3911,6 +3959,33 @@ namespace BlindWhaleFarmer
                     continue;
                 }
                 string before = TileName(p);
+                if (job.ch is 'T' or 'S' or 't' && loc.terrainFeatures.TryGetValue(v, out var treeFeature) && treeFeature is Tree tree)
+                {
+                    if (Player.Items[job.tool] is not Axe treeAxe || !CanFinishTree(tree, treeAxe))
+                    {
+                        budgetSkipped++;
+                        continue;
+                    }
+                    foreach (var tick in FellTreeAt(loc, p, job.tool, o)) yield return tick;
+                    if (o.Ok && !loc.terrainFeatures.ContainsKey(v))
+                    {
+                        cleared++;
+                        treesCleared++;
+                    }
+                    else
+                    {
+                        err = o.Message;
+                        if (ClearingStopReason(loc) != null) break;
+                        unreachable++;
+                    }
+                    continue;
+                }
+                if (Player.Items[job.tool] is Tool plannedTool && ClearingToolCost(plannedTool) > 0f
+                    && Player.Stamina - ClearingToolCost(plannedTool) < ClearingStaminaReserve)
+                {
+                    budgetSkipped++;
+                    continue;
+                }
                 foreach (var s in GoAdjacent(p, o))
                     yield return s;
                 if (!o.Ok)
@@ -3921,12 +3996,22 @@ namespace BlindWhaleFarmer
                     unreachable++;
                     continue;
                 }
+                if (Loc != loc || TreeProtectionReason(loc, p) != null
+                    || Observer.ClassifyFeature(loc, v).ch != job.ch)
+                    continue;
                 if (job.tool == scythe && scythe >= 0 && Player.Items[scythe] is MeleeWeapon mw && mw.isScythe()
-                    && ShouldUseTargetedScythe(job.ch, HasLiveCropNear(loc, p)))
+                    && ShouldUseTargetedScythe(job.ch, HasLiveCropNear(loc, p) || HasProtectedTreeNear(loc, p)))
                 {
                     // 枯死作物或靠近活作物的杂草/草只把命中分派给当前格，既确保清干净，又绝不伤隔壁活作物（含铱镰刀/小麦等）
                     for (int hit = 0; hit < job.maxHits; hit++)
                     {
+                        if (ClearingStopReason(loc) is string strikeStop)
+                        {
+                            o.Fail(strikeStop);
+                            break;
+                        }
+                        if (TreeProtectionReason(loc, p) != null)
+                            break;
                         var (chkCh, _, _) = Observer.ClassifyFeature(loc, v);
                         if (chkCh != job.ch)
                             break;
@@ -3943,6 +4028,19 @@ namespace BlindWhaleFarmer
                 {
                     for (int hit = 0; hit < job.maxHits; hit++)
                     {
+                        if (ClearingStopReason(loc) is string strikeStop)
+                        {
+                            o.Fail(strikeStop);
+                            break;
+                        }
+                        if (TreeProtectionReason(loc, p) != null || Observer.ClassifyFeature(loc, v).ch != job.ch)
+                            break;
+                        if (Player.Items[job.tool] is Tool strikeTool && ClearingToolCost(strikeTool) > 0f
+                            && Player.Stamina - ClearingToolCost(strikeTool) < ClearingStaminaReserve)
+                        {
+                            budgetSkipped++;
+                            break;
+                        }
                         if (job.ch == 'd' && !(loc.terrainFeatures.TryGetValue(v, out var dtf) && dtf is HoeDirt dhd && dhd.crop != null && dhd.crop.dead.Value))
                             break;
                         foreach (var s in UseToolOnce(job.tool, p, o))
@@ -3964,7 +4062,10 @@ namespace BlindWhaleFarmer
                         deadCleared++;
                 }
             }
-            string msg = $"清理了 {cleared}/{order.Count} 处，剩余体力 {(int)Player.Stamina}";
+            string msg = $"清理了 {cleared}/{order.Count} 处，实际清理 {cleared} 处，本批目标 {order.Count} 处，剩余体力 {(int)Player.Stamina}"
+                + $"（普通树 {treesCleared} 棵已连树桩清完）";
+            if (budgetSkipped > 0)
+                msg += $"；{budgetSkipped} 处体力预算不足，保留约 10 点体力后跳过";
             if (deadCleared > 0)
                 msg += $"（其中清理枯死作物 {deadCleared} 格，留下的空耕地可直接 plant_seeds）";
             if (totalJobs > 60)
@@ -3974,7 +4075,7 @@ namespace BlindWhaleFarmer
             if (missingNote != null)
                 msg += "；" + missingNote;
             // 敲完马上走开时掉落物还在弹，不会被吸过来：最后回头把这次清过的那一片的掉落物捡一遍（清整张图时不满地图跑）
-            if (!Blocked(out _))
+            if (ClearingStopReason(loc) == null)
             {
                 var pickup = new List<string>();
                 int bx1 = order.Min(q => q.X), by1 = order.Min(q => q.Y), bx2 = order.Max(q => q.X), by2 = order.Max(q => q.Y);
@@ -3986,7 +4087,7 @@ namespace BlindWhaleFarmer
             // 清出来的木头、石头、纤维一直堆在背包里，下一件事就没地方装了
             if (cleared > 0 && Player.freeSpotsInInventory() <= 4)
                 msg += $"；背包空位只剩 {Player.freeSpotsInInventory()} 个，用 tidy_backpack 把木头石头这些存进箱子";
-            yield return cleared > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + "；" + err);
+            yield return cleared > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + (err != null ? "；" + err : ""));
         }
 
         // ───────────────────────── 物品 ─────────────────────────
@@ -4614,6 +4715,12 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> OpenShop(string shopId)
         {
+            if (Game1.CurrentEvent is { isFestival: true } festival && festival.isSpecificFestival("spring13"))
+            {
+                foreach (var step in OpenEggFestivalShop(festival, shopId))
+                    yield return step;
+                yield break;
+            }
             if (Blocked(out string blockedWhy))
             {
                 yield return ActionResult.Fail(blockedWhy);
@@ -4796,7 +4903,7 @@ namespace BlindWhaleFarmer
         /// </summary>
         private string claimedUpgradeNote;
 
-        private IEnumerable<object> OpenAtCounter(Point counter, string what, Outcome o)
+        private IEnumerable<object> OpenAtCounter(Point counter, string what, Outcome o, Event festival = null)
         {
             claimedUpgradeNote = null;
             bool needSouth = what == "Blacksmith";
@@ -4818,6 +4925,11 @@ namespace BlindWhaleFarmer
                 }
             }
             Face(counter);
+            if (festival != null && (Game1.CurrentEvent != festival || !FestivalFreeRoam() || FestivalMainRunning(festival)))
+            {
+                o.Fail("节日状态已变化，无法开摊位");
+                yield break;
+            }
             if (Blocked(out string why))
             {
                 o.Fail(why);
@@ -5003,7 +5115,7 @@ namespace BlindWhaleFarmer
             return null;
         }
 
-        public IEnumerable<object> Buy(string spec, int count, bool force = false)
+        public IEnumerable<object> Buy(string spec, int count, bool force = false, int? baitTarget = null)
         {
             if (Game1.activeClickableMenu is not ShopMenu shop)
             {
@@ -5028,6 +5140,21 @@ namespace BlindWhaleFarmer
             {
                 yield return ActionResult.Fail("已经卖完了");
                 yield break;
+            }
+            if (salable is SObject { Category: SObject.baitCategory, IsRecipe: false })
+            {
+                var rod = BestFishingRod();
+                if (rod?.CanUseBait() != true)
+                    rod = null;
+                int carried = FishingBaitOwned(rod);
+                int stored = FishingBaitStored(rod);
+                int target = baitTarget ?? DefaultFishingBaitCount;
+                count = Math.Min(count, BaitPurchaseShortfall(target, carried, stored));
+                if (count == 0)
+                {
+                    yield return ActionResult.Fail($"鱼饵库存够用：鱼竿和背包 {carried} 个，箱子 {stored} 个，目标 {target} 个。需要时用 take_items 先取箱里的鱼饵");
+                    yield break;
+                }
             }
             // 已读过的能力书（或一次买多本能力书）先拦下，避免花大钱重买；买来送人或交易传 force=true
             if (salable is SObject bookItem
@@ -5863,12 +5990,14 @@ namespace BlindWhaleFarmer
         private static bool HasFarmTotem() => Player.Items.Any(i => i?.QualifiedItemId == "(O)688");
 
         /// <summary>
-        /// 下矿、火山这类长动作该不该收工回家：走回家上床要赶在 24:00 前（留 20 分钟余量）；背包里有“传送图腾：农场”就能挖到 24:00 再用图腾回去。
-        /// 算不出路程时按 22:00 收工。该停返回说明（含怎么回家），不用停返回 null。
+        /// 农场干活到 24:00 收工；远行按回家路程预留 20 分钟，路线未知时 22:00 收工。
+        /// 有农场图腾时仍在 22:00 起显示返程评估，最迟 24:00 使用图腾回家。
         /// </summary>
         internal static string TimeToHeadHome()
         {
             int now = Game1.timeOfDay;
+            if (Loc is Farm or FarmHouse)
+                return now >= 2400 ? $"已经 {Util.TimeString(now)} 了，农场收工，马上回家 sleep（凌晨 2:00 前必须上床）" : null;
             bool totem = HasFarmTotem();
             var home = ResolveSleepHome();
             int? walk = EstimateMinutesToBed(home);
@@ -5879,7 +6008,7 @@ namespace BlindWhaleFarmer
                 return now >= 2200 ? $"已经 {Util.TimeString(now)} 了，这里算不出走回家要多久，先收工：马上 travel_to 回家（凌晨 2:00 前一定要 sleep）{note}" : null;
             int arrive = FromMinutes(ToMinutes(now) + walk.Value + 20);
             return arrive >= 2400
-                ? $"已经 {Util.TimeString(now)} 了，从这里走回家上床大约要 {walk} 分钟，再挖就赶不上 24:00 前睡觉。马上 travel_to 回家（凌晨 2:00 还没睡会晕倒、被扣钱）{note}"
+                ? $"已经 {Util.TimeString(now)} 了，从这里回家上床大约要 {walk} 分钟，加上 20 分钟余量已到 24:00。马上 travel_to 回家（凌晨 2:00 还没睡会晕倒、被扣钱）{note}"
                 : null;
         }
 
@@ -5920,7 +6049,7 @@ namespace BlindWhaleFarmer
                 notes.Add($"⚠ 筋疲力尽了（体力 {(int)Player.Stamina}）：跑不动，只能慢走（速度不到平时一半，回家要多花一倍多时间）；降到 -15 会直接晕倒、这一天结束。"
                           + "吃东西（eat）把体力吃回 0 以上就能跑了；但“筋疲力尽”状态会留到睡觉（诊所的“肌肉回复药”能解除），今晚睡下明早只有一半体力");
             else if (Player.Stamina <= 15)
-                notes.Add($"⚠ 体力只剩 {(int)Player.Stamina}：降到 0 就会筋疲力尽（跑不动、明早只有一半体力），降到 -15 会直接晕倒、这一天结束。去吃东西（eat）或 sleep");
+                notes.Add($"⚠ 体力只剩 {(int)Player.Stamina}：干活以剩约 10 点为目标，先停下耗体力的动作；需要继续就 eat，收工就 sleep。降到 0 会筋疲力尽，降到 -15 会晕倒");
             else if (Player.exhausted.Value && !urgentOnly)
                 notes.Add("今天筋疲力尽过：今晚睡下明早只有一半体力（诊所卖的“肌肉回复药”能解除）");
             int now = Game1.timeOfDay;
@@ -5932,14 +6061,19 @@ namespace BlindWhaleFarmer
                     notes.Add(home.note);
                 string trip = est.HasValue ? $"回家上床大约要 {est} 分钟" : "这里算不出回家要多久（可能在矿洞里，先回到地面）";
                 int arrive = est.HasValue ? FromMinutes(ToMinutes(now) + est.Value) : now;
-                if (now >= 2500 || arrive >= 2550)
+                if (now >= 2500 || Loc is not (Farm or FarmHouse) && arrive >= 2550)
                     notes.Add($"⚠⚠ 必须马上 sleep：现在 {Util.TimeString(now)}，{trip}。凌晨 2:00 还没睡就会晕倒，被扣钱、第二天体力减半");
-                else if (arrive >= 2400)
-                    notes.Add($"⚠ 该回家了：现在 {Util.TimeString(now)}，{trip}，现在出发约 {Util.TimeString(arrive)} 躺下。过了 24:00 才睡第二天体力会少，2:00 前一定要 sleep");
-                else if (!urgentOnly || ModSupport.IsCombatZone(Loc) && arrive >= 2330)
-                    notes.Add($"晚上了：{trip}（现在出发约 {Util.TimeString(arrive)} 到床上）。23:00 左右就该 sleep"
-                        + (Loc is MineShaft or VolcanoDungeon ? "。还在矿洞里，别再往下挖了，留出回家的时间"
-                            : ModSupport.IsCombatZone(Loc) ? "。还在危险战斗区里，别再深入了，留出回家的时间" : ""));
+                else if (Loc is Farm or FarmHouse)
+                {
+                    if (now >= 2400)
+                        notes.Add($"⚠ 农场已到 {Util.TimeString(now)}，收工回家 sleep；{trip}，凌晨 2:00 前必须上床");
+                }
+                else if (TimeToHeadHome() is string returnNow)
+                    notes.Add("⚠ " + returnNow);
+                else if (now >= 2200 || !urgentOnly)
+                    notes.Add($"返程评估：现在 {Util.TimeString(now)}，{trip}"
+                        + (est.HasValue ? $"，现在出发约 {Util.TimeString(arrive)} 到床上" : "")
+                        + (HasFarmTotem() ? "；有农场图腾，最迟 24:00 传送回去睡觉" : "；继续做事时留出返程时间，最迟 24:00 收工"));
                 // 来不及走回去时正是用图腾的时候
                 if (arrive >= 2400 && HasFarmTotem() && Loc is not Farm && Loc != home.house)
                     notes.Add("背包里有传送图腾：农场：现在用 use_item 传送图腾：农场 直接回农场最快");

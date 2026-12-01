@@ -372,7 +372,7 @@ partial class Program
 
         // craft / place_item 描述里的箱子名要和游戏一致（中文版叫“宝箱”，真机写“箱子”找不到）
         string Desc(string tool) => schema.First(t => t["function"]["name"].GetValue<string>() == tool)["function"]["description"].GetValue<string>();
-        Check(Desc("craft").Contains("Chest / 宝箱") && !Desc("craft").Contains("Chest / 箱子"), "craft 描述用游戏里的名字“宝箱”");
+        Check(Desc("craft").Contains("Chest 宝箱"), "craft 描述用游戏里的名字“宝箱”");
         Check(Desc("place_item").Contains("Chest / 宝箱") && !Desc("place_item").Contains("Chest / 箱子"), "place_item 描述用游戏里的名字“宝箱”");
 
         // ── 11. 一次修完：名字候选、耗时、时限、HUD、今日、小屋、攻略 ──
@@ -503,7 +503,7 @@ partial class Program
         var low = tActions.GetMethod("StaminaLowEnoughToEat", Any);
         bool Low(float cur, float max) => (bool)low.Invoke(null, new object[] { cur, max });
         Check(Low(100, 270) && Low(215, 270) && !Low(216, 270) && !Low(270, 270), "体力低于 80% 才建议吃（满了吃是浪费）：216/270 刚好不算");
-        Check(fishSrc().Contains("能吃的东西（海草、藻类）直接 eat"), "钓鱼背包满的提示先说能吃的直接 eat");
+        Check(fishSrc().Contains("背包已满，停止抛竿。先卖鱼、回箱子存货或结束这趟"), "钓鱼背包满时提示停止抛竿并处理库存");
 
         // 种地要一整块：门口第一块田找大块方正的，扩田时让整块外框更方
         var cand = tActions.GetMethod("FieldCandidates", Any);

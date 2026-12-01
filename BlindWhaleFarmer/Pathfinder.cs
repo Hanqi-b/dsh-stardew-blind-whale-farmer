@@ -161,7 +161,7 @@ namespace BlindWhaleFarmer
             loc.objects.TryGetValue(new Vector2(p.X, p.Y), out var o) && o is Fence f && f.isGate.Value && f.health.Value > 1f ? f : null;
 
         /// <summary>寻路时这一格能不能踩：能开的门算能走；传送格只在它就是目的地时才踩。</summary>
-        private static bool StepPassable(GameLocation loc, Point p, HashSet<Point> goalSet, bool throughLockedDoors)
+        internal static bool StepPassable(GameLocation loc, Point p, ISet<Point> goalSet, bool throughLockedDoors = false)
         {
             if (p.X < 0 || p.Y < 0 || p.X >= MapWidth(loc) || p.Y >= MapHeight(loc))
                 return false;
@@ -249,9 +249,10 @@ namespace BlindWhaleFarmer
         /// throughLockedDoors 时锁着的门也算，只用来解释为什么走不到。
         /// clearable 给了的话，它认可的格子（杂草、石头这类能清掉的障碍）也算能走，每格多算 clearCost 步，
         /// 这样能绕就绕，绕不过去才穿过去；走的时候由调用方把路上的障碍清掉。
+        /// extraCost 为额外格子代价，返回 null 时避开该格。
         /// </summary>
         public static List<Point> FindPath(GameLocation loc, Point start, ICollection<Point> goals, int maxNodes = 60000, bool throughLockedDoors = false,
-            Func<Point, bool> clearable = null, int clearCost = 4)
+            Func<Point, bool> clearable = null, int clearCost = 4, Func<Point, int?> extraCost = null)
         {
             if (goals.Count == 0)
                 return null;
@@ -309,7 +310,11 @@ namespace BlindWhaleFarmer
                     int pass = Passable(next);
                     if (pass == 0)
                         continue;
+                    int? added = extraCost == null ? 0 : extraCost(next);
+                    if (!added.HasValue)
+                        continue;
                     int ng = curG + (pass == 2 ? 1 + clearCost : 1);
+                    ng += added.Value;
                     if (danger != null && danger.TryGetValue(next, out int extra) && !goalSet.Contains(next))
                         ng += extra;
                     if (gScore.TryGetValue(next, out int old) && old <= ng)

@@ -519,8 +519,15 @@ namespace BlindWhaleFarmer
         /// <summary>
         /// 打附近的怪。生命低于 minHealth 比例时吃回血最多的食物；没食物就以 "!" 开头失败（调用方应撤退）。
         /// </summary>
-        private IEnumerable<object> FightInner(int radius, float minHealth, int maxSeconds, FightStats st, Outcome o)
+        private IEnumerable<object> FightInner(int radius, float minHealth, int maxSeconds, FightStats st, Outcome o,
+            Func<Monster, bool> seek = null, bool defensiveOnly = false, bool allowClearing = true)
         {
+            if (defensiveOnly && !LiveMonsters(Loc).Any(m => m.DamageToFarmer > 0 && !CannotHurt(m)
+                && Util.Manhattan(m.TilePoint, Player.TilePoint) <= radius))
+            {
+                o.Succeed();
+                yield break;
+            }
             int weaponIdx = BestWeapon();
             if (weaponIdx < 0)
             {
@@ -533,11 +540,10 @@ namespace BlindWhaleFarmer
             var unreachable = new HashSet<Monster>();
             var everUnreachable = st.Unreachable;
             var waited = new Dictionary<Monster, int>();
-            Monster chasing = null;
-            int unreachableReset = Game1.ticks;
+            int damageSince = Game1.ticks, recentDamage = 0, previousHealth = Player.health;
             var walk = new Outcome();
             var noEffect = st.NoEffect;
-            // 连着 8 下也不掉血就别打了（会飞的怪多半只是没砍中，放宽到 20 下；木乃伊倒地时等它起来）
+            // 连续无伤害就停止重复挥击；飞行怪多留两次尝试。
             void NoteSwing(Monster m, int hpBefore)
             {
                 if (m.Health < hpBefore || (m is Mummy mummy && mummy.reviveTimer.Value > 0))
@@ -547,7 +553,7 @@ namespace BlindWhaleFarmer
                 }
                 noEffect.TryGetValue(m, out int n);
                 noEffect[m] = ++n;
-                if (n >= (m.isGlider.Value ? 20 : 8))
+                if (n >= (m.isGlider.Value ? 6 : 4))
                     st.Immune.Add(m);
             }
             while (Game1.ticks - start < maxSeconds * 60)
@@ -555,8 +561,41 @@ namespace BlindWhaleFarmer
                 if (Game1.activeClickableMenu != null || Game1.eventUp || Game1.isWarping || Player.health <= 0)
                     break;
 
-                // 先保命
-                if (Player.health < Player.maxHealth * minHealth)
+                recentDamage += Math.Max(0, previousHealth - Player.health);
+                previousHealth = Player.health;
+                if (recentDamage >= Math.Max(12, Player.maxHealth / 4))
+                {
+                    string reason = $"短时间承受了 {recentDamage} 点伤害，已停止追怪，请撤退";
+                    if (Loc is MineShaft)
+                        StopMineTrip(reason);
+                    o.Fail("!" + reason);
+                    yield break;
+                }
+                if (Game1.ticks - damageSince >= 180)
+                {
+                    damageSince = Game1.ticks;
+                    recentDamage = 0;
+                }
+
+                // 单人矿洞由统一补给决策处理；补血成功后继续同一段工作。
+                if (Loc is MineShaft && !StardewModdingAPI.Context.IsMultiplayer)
+                {
+                    if (MineWorkNeedsFood(Math.Clamp((int)(minHealth * 100), 40, 90)))
+                    {
+                        int foodsBefore = MineFoodCount();
+                        foreach (var s in MineRecoverHealth(false, o, Math.Clamp((int)(minHealth * 100), 40, 90)))
+                            yield return s;
+                        st.Eaten += Math.Max(0, foodsBefore - MineFoodCount());
+                        if (!o.Ok)
+                        {
+                            StopMineTrip(o.Message);
+                            o.Fail("!" + o.Message.TrimStart('!'));
+                            yield break;
+                        }
+                        previousHealth = Player.health;
+                    }
+                }
+                else if (Player.health < Player.maxHealth * minHealth)
                 {
                     int food = BestHealingFood(out string reservedFood);
                     if (food < 0)
@@ -574,25 +613,23 @@ namespace BlindWhaleFarmer
                     continue;
                 }
 
-                if (Game1.ticks - unreachableReset > 300)
-                {
-                    unreachable.Clear();
-                    unreachableReset = Game1.ticks;
-                }
                 var me = Player.TilePoint;
-                // 会加血的怪（暗影萨满）先打：不然它一直给自己和别的怪回血。打残了它会逃跑，所以盯上以后追出 radius 也要追到死
-                if (chasing != null && (chasing.Health <= 0 || !Loc.characters.Contains(chasing) || unreachable.Contains(chasing)
-                                        || Util.Manhattan(chasing.TilePoint, me) > radius + 10))
-                    chasing = null;
-                var target = chasing ?? LiveMonsters(Loc)
-                    .Where(m => !unreachable.Contains(m) && !st.Immune.Contains(m) && !HiddenNow(m) && Util.Manhattan(m.TilePoint, me) <= radius)
-                    .OrderBy(m => IsHealer(m) ? 0 : ShellClosed(m) ? 2 : 1) // 缩壳的岩石蟹不动也不打人，放到最后
-                    .ThenBy(m => Vector2.Distance(m.GetBoundingBox().Center.ToVector2(), Player.StandingPixel.ToVector2()))
+                bool Imminent(Monster m) => m.DamageToFarmer > 0 && !CannotHurt(m) && Util.Manhattan(m.TilePoint, me) <= 2;
+                var target = LiveMonsters(Loc)
+                    .Where(m => !unreachable.Contains(m) && !st.Immune.Contains(m) && !HiddenNow(m)
+                        && Util.Manhattan(m.TilePoint, me) <= radius
+                        && (!everUnreachable.Contains(m) || Imminent(m))
+                        && (!defensiveOnly || m.DamageToFarmer > 0 && !CannotHurt(m))
+                        && (seek == null || seek(m) || Imminent(m)))
+                    .OrderBy(m => Imminent(m) ? 0 : 1)
+                    .ThenBy(m => !ShellClosed(m) && Player.Items[weaponIdx] is MeleeWeapon weapon && ReachDirection(weapon, m) >= 0 ? 0 : 1)
+                    .ThenBy(m => Util.Manhattan(m.TilePoint, me))
+                    .ThenBy(m => IsHealer(m) ? 0 : 1)
                     .FirstOrDefault();
                 if (target == null)
                 {
                     // 只剩倒在地上的木乃伊：身上有炸弹就趁它们倒着炸掉（武器砍不动，10 秒后又会爬起来）
-                    if (!st.BombGaveUp && BombsInBag().Count > 0 && DownedMummiesNear(radius) > 0)
+                    if (!defensiveOnly && seek == null && !st.BombGaveUp && BombsInBag().Count > 0 && DownedMummiesNear(radius) > 0)
                     {
                         int usedBefore = st.BombsUsed;
                         foreach (var s in BombDownedMummies(radius, st, st.Notes))
@@ -603,9 +640,6 @@ namespace BlindWhaleFarmer
                     }
                     break;
                 }
-                if (IsHealer(target))
-                    chasing = target;
-
                 if (CannotHurt(target))
                 {
                     st.Immune.Add(target);
@@ -638,14 +672,18 @@ namespace BlindWhaleFarmer
                         st.MummyDowns++;
                     else
                         NoteSwing(target, hpBefore);
+                    if (st.Immune.Contains(target) && (defensiveOnly || seek != null))
+                    {
+                        o.Fail("!连续挥击未造成伤害，已停止接近 " + MonsterName(target) + "，请绕开或撤退");
+                        yield break;
+                    }
                     continue;
                 }
 
-                // 靠近：只走几步就重新判断，怪会动
+                // 靠近：只走一格就重新判断，怪会动
                 var goals = Pathfinder.AdjacentStandTiles(Loc, target.TilePoint);
-                // 敲壳要站在旁边，不能走到蟹那一格上
-                if (!shellClosed && Pathfinder.IsPassable(Loc, target.TilePoint.X, target.TilePoint.Y))
-                    goals.Add(target.TilePoint);
+                // 怪物格永远不作为落点，其他怪物占着的攻击位也排除。
+                goals.RemoveAll(MineMonsterOccupies);
                 var path = goals.Count > 0 ? Pathfinder.FindPath(Loc, me, goals, 8000) : null;
                 if (!shellClosed && (path == null || path.Count < 2) && Util.Manhattan(target.TilePoint, me) <= 1)
                 {
@@ -660,9 +698,14 @@ namespace BlindWhaleFarmer
                         st.MummyDowns++;
                     else
                         NoteSwing(target, hpBefore);
+                    if (st.Immune.Contains(target) && (defensiveOnly || seek != null))
+                    {
+                        o.Fail("!连续挥击未造成伤害，已停止接近 " + MonsterName(target) + "，请绕开或撤退");
+                        yield break;
+                    }
                     continue;
                 }
-                if ((path == null || path.Count < 2) && InDungeon)
+                if (allowClearing && (path == null || path.Count < 2) && InDungeon)
                 {
                     // 被杂草、木桶、石头挡住：穿过去的路线上第一个障碍就在身边就清掉它（挥一两下就回来重新判断），
                     // 不在身边就先走到它跟前
@@ -678,7 +721,7 @@ namespace BlindWhaleFarmer
                     }
                     if (block > 1)
                     {
-                        foreach (var s in WalkPath(clearPath.Take(Math.Min(block, 4)).ToList(), walk))
+                        foreach (var s in WalkCombatStep(clearPath.Take(block).ToList(), walk))
                             yield return s;
                         walk.Succeed();
                         continue;
@@ -687,9 +730,9 @@ namespace BlindWhaleFarmer
                 if (path == null || path.Count < 2)
                 {
                     // 绕不过去、而且挡在中间的就是她身边的一块石头：用镐子敲掉再打（隔着石头挥剑是打不到的）
-                    if (BlockingStoneNextToMe(target) is Point stone && Util.FindTool<Pickaxe>() is int pick && pick >= 0)
+                    if (allowClearing && BlockingStoneNextToMe(target) is Point stone && Util.FindTool<Pickaxe>() is int pick && pick >= 0)
                     {
-                        for (int k = 0; k < 6 && Loc.objects.ContainsKey(new Vector2(stone.X, stone.Y)); k++)
+                        for (int k = 0; k < 2 && Loc.objects.ContainsKey(new Vector2(stone.X, stone.Y)) && !MineWorkNeedsFood(); k++)
                         {
                             foreach (var s in UseToolOnce(pick, stone, walk))
                                 yield return s;
@@ -715,13 +758,58 @@ namespace BlindWhaleFarmer
                     }
                     continue;
                 }
-                foreach (var s in WalkPath(path.Take(Math.Min(path.Count, 4)).ToList(), walk))
+                foreach (var s in WalkCombatStep(path, walk))
                     yield return s;
+                if (!walk.Ok)
+                {
+                    unreachable.Add(target);
+                    everUnreachable.Add(target);
+                    walk.Succeed();
+                }
             }
             o.Succeed();
         }
 
         public IEnumerable<object> Fight(int radius, int minHealthPercent)
+        {
+            bool completed = false;
+            bool started = false;
+            string stop = null;
+            using (var run = FightCore(radius, minHealthPercent).GetEnumerator())
+            {
+                try
+                {
+                    while (true)
+                    {
+                        stop = MineActivityStop();
+                        if (stop != null)
+                            break;
+                        started = true;
+                        if (!run.MoveNext())
+                        {
+                            completed = true;
+                            break;
+                        }
+                        if (run.Current is ActionResult)
+                        {
+                            completed = true;
+                            yield return run.Current;
+                            yield break;
+                        }
+                        yield return run.Current;
+                    }
+                }
+                finally
+                {
+                    if (started && !completed)
+                        HaltMineActivity();
+                }
+            }
+            if (stop != null)
+                yield return ActionResult.Fail(stop);
+        }
+
+        private IEnumerable<object> FightCore(int radius, int minHealthPercent)
         {
             if (Blocked(out string why))
             {
@@ -734,12 +822,15 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Success("附近没有能打的怪物" + (MummyNote(new FightStats(), radius) is string onlyMummies ? "。" + onlyMummies : ""));
                 yield break;
             }
+            string gearNote = Loc is MineShaft && NearestThreat(4) == null ? AutoEquip() : null;
             var st = new FightStats();
             var o = new Outcome();
             foreach (var s in FightInner(Math.Clamp(radius, 2, 40), Math.Clamp(minHealthPercent, 10, 90) / 100f, 120, st, o))
                 yield return s;
             int left = LiveMonsters(Loc).Count(m => Util.Manhattan(m.TilePoint, Player.TilePoint) <= radius);
             string msg = $"挥了 {st.Swings} 下，打倒 {st.Kills} 只，吃了 {st.Eaten} 次东西，生命 {Player.health}/{Player.maxHealth}，附近还剩 {left} 只";
+            if (gearNote != null)
+                msg += "。" + gearNote;
             if (MummyNote(st, radius) is string mummyNote)
                 msg += "。" + mummyNote;
             if (st.Notes.Count > 0)
@@ -772,7 +863,7 @@ namespace BlindWhaleFarmer
         /// 开矿洞宝箱：和玩家点击一样走 checkAction。第一下掀开盖子，之后每点一下拿出一样东西（举过头顶展示，
         /// 背包满时弹出拿取界面）。拿不了（走不到、背包满）时通过 note 说明，调用方就不再反复尝试这个箱子。
         /// </summary>
-        private IEnumerable<object> OpenMineChest(GameLocation mine, Point tile, List<string> took, Action<string> note)
+        private IEnumerable<object> OpenMineChest(GameLocation mine, Point tile, List<string> took, Action<string> note, bool preserveInventory = false)
         {
             var o = new Outcome();
             foreach (var s in GoAdjacent(tile, o))
@@ -787,7 +878,14 @@ namespace BlindWhaleFarmer
             {
                 if (!(mine.objects.TryGetValue(new Vector2(tile.X, tile.Y), out var obj) && obj is Chest chest) || chest.GetItemsForPlayer().Count == 0)
                     yield break;
+                // 分段执行把是否腾背包留给调用方决定，不能为了取奖自动丢掉其他物品。
+                if (preserveInventory && chest.GetItemsForPlayer().Any(i => i != null && !Player.couldInventoryAcceptThisItem(i)))
+                {
+                    note($"背包空间不足，({tile.X},{tile.Y}) 的宝箱奖励尚未领取；先腾位置再 interact");
+                    yield break;
+                }
                 var before = chest.GetItemsForPlayer().Where(i => i != null).Select(i => i.DisplayName).ToList();
+                var inventoryBefore = MineResourceSnapshot();
                 mine.checkAction(new xLocation(tile.X, tile.Y), Game1.viewport, Player);
                 // 掀盖子、举起物品的动画
                 for (int t = 0; t < 90 && (Player.freezePause > 0 || Player.isEmoting || Player.FarmerSprite.PauseForSingleAnimation); t++)
@@ -799,6 +897,11 @@ namespace BlindWhaleFarmer
                     before.Remove(name);
                 if (Game1.activeClickableMenu is ItemGrabMenu grab)
                 {
+                    if (preserveInventory)
+                    {
+                        note("背包空间不足，奖励还在拿取界面，尚未完成领取；先腾位置后处理这个界面");
+                        yield break;
+                    }
                     // 背包满了：游戏已经把这件从箱子里拿出来放进拿取界面。宝箱里多半是独一份的装备（鞋子、武器），
                     // 不能关掉界面让它掉在地上：好鞋直接穿上，其他的把背包里最不值钱的一格丢到脚边换它进来
                     var reward = grab.ItemsToGrabMenu.actualInventory.Where(i => i != null).ToList();
@@ -820,7 +923,11 @@ namespace BlindWhaleFarmer
                          + (left.Count > 0 ? $"。箱子里还剩 {string.Join("、", left)}，腾出位置后 interact ({tile.X},{tile.Y})" : ""));
                     yield break;
                 }
-                took.AddRange(before);
+                if (preserveInventory)
+                    took.AddRange(InventoryDiff.Difference(inventoryBefore, MineResourceSnapshot()).Where(i => i.quantity > 0)
+                        .Select(i => $"{i.name}×{i.quantity}"));
+                else
+                    took.AddRange(before);
                 if (Game1.activeClickableMenu is DialogueBox)
                     Game1.exitActiveMenu();
             }
@@ -993,12 +1100,12 @@ namespace BlindWhaleFarmer
 
         // 通路已找到才顺手挖。下楼目标只挖站在原路线就够得着的矿；其他目标按真实步数限制绕路。
         private static (Point tile, Point stand)? MineNodeNearExit(GameLocation mine, MineGoal goal,
-            List<Point> route, IEnumerable<(Point pt, int score)> stones)
+            List<Point> route, IEnumerable<(Point pt, int score)> stones, int? maxSteps = null)
         {
             var candidates = stones.Where(t => t.score > 0).ToList();
             if (goal == MineGoal.Descent)
             {
-                foreach (var stand in route)
+                foreach (var stand in route ?? new List<Point>())
                 {
                     var node = candidates.Where(t => Util.Manhattan(t.pt, stand) == 1).OrderByDescending(t => t.score).FirstOrDefault();
                     if (node.score > 0)
@@ -1008,11 +1115,11 @@ namespace BlindWhaleFarmer
             }
 
             var me = Player.TilePoint;
-            foreach (var node in candidates.Where(t => Util.Manhattan(t.pt, me) <= 2 + MineNodeDetour(t.score, goal))
+            foreach (var node in candidates.Where(t => Util.Manhattan(t.pt, me) <= Math.Min(2 + MineNodeDetour(t.score, goal), maxSteps.HasValue ? maxSteps.Value + 1 : int.MaxValue))
                 .OrderBy(t => Util.Manhattan(t.pt, me) - MineNodeDetour(t.score, goal)).ThenByDescending(t => t.score))
             {
                 var path = Pathfinder.FindPath(mine, me, Pathfinder.AdjacentStandTiles(mine, node.pt), 8000);
-                if (path != null && path.Count - 1 <= 1 + MineNodeDetour(node.score, goal))
+                if (path != null && path.Count - 1 <= Math.Min(1 + MineNodeDetour(node.score, goal), maxSteps ?? int.MaxValue))
                     return (node.pt, path[^1]);
             }
             return null;
@@ -1154,7 +1261,155 @@ namespace BlindWhaleFarmer
             o.Succeed();
         }
 
-        public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null, string goal = null)
+        internal static bool ValidMineReturnBy(int time) => time >= 600 && time <= 2600 && time % 100 < 60;
+
+        internal static string MineSegmentStopReason(int health, int maxHealth, int time, bool segmented, int? returnBy)
+        {
+            if (segmented && health <= maxHealth * 0.6f)
+                return $"生命 {health}/{maxHealth} 已到六成停止线，已停止本段；先检查状态、补血或撤退";
+            if (returnBy.HasValue && time >= returnBy.Value)
+                return $"已到返程截止时间 {Util.TimeString(returnBy.Value)}，已停止本段，请开始返程";
+            return null;
+        }
+
+        private static (string id, string name, int quality, int quantity)[] MineResourceSnapshot() =>
+            InventoryDiff.Snapshot(Player.Items.Where(i => i != null)
+                .Select(i => (i.QualifiedItemId, i.DisplayName, i.Quality, i.Stack)));
+
+        /// <summary>
+        /// 分段模式只走 1~2 层；在每次恢复内部协程前检查停止线，连挥剑、敲石头和寻路内部等待也受约束。
+        /// returnBy 是停止采矿、开始返程的游戏时间（HHMM），不是承诺到家时间。
+        /// </summary>
+        public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null,
+            string goal = null, bool segmented = false, int? returnBy = null,
+            string mode = null, string target = null, int? targetFloor = null, bool urgent = false, int? targetCount = null)
+        {
+            if (ParseMineMode(mode) is not MineMode workMode)
+            {
+                yield return ActionResult.Fail("mode 可以用 harvest、push、claim 或 hunt");
+                yield break;
+            }
+            bool explicitModeOptions = !string.IsNullOrWhiteSpace(mode) || !string.IsNullOrWhiteSpace(target) || targetFloor.HasValue || urgent || targetCount.HasValue;
+            if (targetFloor.HasValue && (targetFloor.Value < 1 || targetFloor.Value > 120))
+            {
+                yield return ActionResult.Fail("target_floor 必须是普通矿洞的 1~120 层");
+                yield break;
+            }
+            if (workMode == MineMode.Push && !targetFloor.HasValue)
+            {
+                yield return ActionResult.Fail("push 需要明确 target_floor（1~120）");
+                yield break;
+            }
+            if (workMode == MineMode.Claim && !targetFloor.HasValue)
+            {
+                if (Loc is MineShaft current && current.mineLevel <= 120 && MineTargetKey(target) is "chest" or "reward" or "宝箱" or "奖励")
+                    targetFloor = current.mineLevel;
+                else
+                {
+                    yield return ActionResult.Fail("claim 需要 target_floor，或已在奖励层时明确 target=chest");
+                    yield break;
+                }
+            }
+            string material = workMode == MineMode.Harvest ? MineMaterialTarget(target) : null;
+            if (workMode == MineMode.Harvest && material == null)
+            {
+                yield return ActionResult.Fail($"不认识采集目标“{target}”；可指定铜/铁/金/铱矿、煤、宝石或具体宝石/晶球名称、物品 ID");
+                yield break;
+            }
+            if (targetCount.HasValue && (targetCount.Value <= 0 || workMode != MineMode.Harvest || MineMaterialItemId(material) == null))
+            {
+                yield return ActionResult.Fail("target_count 必须为正数，且用于 harvest 的具体物品目标（如 iron、coal、diamond）；ore/gems 等分类目标不支持数量");
+                yield break;
+            }
+            if (workMode == MineMode.Hunt && !ValidMineHuntTarget(target))
+            {
+                yield return ActionResult.Fail("hunt 需要明确怪物名称，或煤、史莱姆泥、蝙蝠翅膀、虫肉、太阳精华、虚空精华等已知掉落目标");
+                yield break;
+            }
+            if (workMode is MineMode.Push or MineMode.Claim && !string.IsNullOrWhiteSpace(target)
+                && MineTargetKey(target) is not ("chest" or "reward" or "宝箱" or "奖励"))
+            {
+                yield return ActionResult.Fail("push/claim 用 target_floor 指定楼层；target 只接受 chest/reward");
+                yield break;
+            }
+            if (targetFloor.HasValue && workMode is MineMode.Harvest or MineMode.Hunt)
+            {
+                yield return ActionResult.Fail("target_floor 用于 push/claim；采集和狩猎可用 start_level 选择起始矿层");
+                yield break;
+            }
+            if (returnBy.HasValue && !ValidMineReturnBy(returnBy.Value))
+            {
+                yield return ActionResult.Fail("return_by 必须是 0600~2600 范围内的游戏时间 HHMM，分钟必须小于 60");
+                yield break;
+            }
+            var resourcesBefore = MineResourceSnapshot();
+            var supplyIds = Player.Items.Where(i => i is SObject food && food.Edibility > 0 || i?.ItemId is "286" or "287" or "288")
+                .Select(i => i.QualifiedItemId).ToHashSet();
+            int beganMinute = Game1.timeOfDay / 100 * 60 + Game1.timeOfDay % 100;
+            int lowestHealth = Player.health;
+            int maxHealth = Player.maxHealth;
+            string receipt()
+            {
+                var changes = InventoryDiff.Difference(resourcesBefore, MineResourceSnapshot());
+                string gained = InventoryDiff.FormatGains(changes);
+                string supplies = InventoryDiff.FormatGains(changes.Where(i => i.quantity < 0 && supplyIds.Contains(i.id))
+                    .Select(i => (i.id, i.name, i.quality, -i.quantity)));
+                int elapsed = Math.Max(0, Game1.timeOfDay / 100 * 60 + Game1.timeOfDay % 100 - beganMinute);
+                return $"；本段用时 {elapsed} 游戏分钟，采样最低生命 {lowestHealth}/{maxHealth}；背包物资/战利品净增加：{gained ?? "无"}；食物/炸弹净减少：{supplies ?? "无"}";
+            }
+            bool completed = false;
+            bool started = false;
+            string stop = null;
+            using (var run = ExploreMineInner(segmented ? Math.Clamp(levels, 1, 2) : levels,
+                startLevel, whichMine, maxBombs, goal, segmented, workMode, material, target, targetFloor, urgent, targetCount, explicitModeOptions).GetEnumerator())
+            {
+                try
+                {
+                    while (true)
+                    {
+                        lowestHealth = Math.Min(lowestHealth, Player.health);
+                        stop = MineActivityStop(returnBy, exploring: true);
+                        // 联机沿用单次分段保护，不在队友之间共享单人行程状态。
+                        if (stop == null && StardewModdingAPI.Context.IsMultiplayer)
+                            stop = MineSegmentStopReason(Player.health, Player.maxHealth, Game1.timeOfDay, segmented, returnBy);
+                        if (stop != null)
+                            break;
+                        started = true;
+                        if (!run.MoveNext())
+                        {
+                            completed = true;
+                            break;
+                        }
+                        if (run.Current is ActionResult result)
+                        {
+                            completed = true;
+                            string message = result.Message.Substring(result.Message.IndexOf('：') + 1) + receipt();
+                            yield return result.Ok ? ActionResult.Success(message) : ActionResult.Fail(message);
+                            yield break;
+                        }
+                        yield return run.Current;
+                    }
+                }
+                finally
+                {
+                    // Dispose 会逐层释放 foreach 的内部协程；取消时还要解除本段留下的工具/移动状态。
+                    if (started && !completed)
+                    {
+                        HaltMineActivity();
+                    }
+                }
+            }
+            if (stop != null)
+            {
+                string pending = Loc is MineShaft mine && MineChests(mine).Any()
+                    ? "；当前层还有宝箱奖励未领取，已停止取奖" : "；尚未完成的取奖不再继续，请检查当前位置和背包";
+                string where = Loc is MineShaft currentMine ? MineLevelName(currentMine.mineLevel) : Loc.NameOrUniqueName;
+                yield return ActionResult.Fail(stop + $"；停在 {where}" + pending + receipt());
+            }
+        }
+
+        private IEnumerable<object> ExploreMineInner(int levels, int? startLevel, string whichMine, int? maxBombs, string goal, bool segmented,
+            MineMode mode, string material, string huntTarget, int? targetFloor, bool urgent, int? targetCount, bool explicitModeOptions)
         {
             if (ParseMineGoal(goal) is not MineGoal miningGoal)
             {
@@ -1164,6 +1419,7 @@ namespace BlindWhaleFarmer
 
             var o = new Outcome();
             string startNote = null; // 没传 start_level 时自动坐电梯去最深层，结果里说清楚
+            string gearNote = null;
             if (Blocked(out string blockedWhy))
             {
                 yield return ActionResult.Fail(blockedWhy);
@@ -1177,6 +1433,32 @@ namespace BlindWhaleFarmer
             string whereKey = (whichMine ?? "").Replace(" ", "").Replace("_", "").Replace("-", "").ToLowerInvariant();
             bool skull = !volcano && (whereKey is "skull" or "skullcave" or "skullcavern" or "desert" or "骷髅" or "骷髅洞" or "骷髅洞穴" or "沙漠"
                 || (string.IsNullOrEmpty(whichMine) && Loc.Name is "SkullCave" or "Desert"));
+
+            bool useModes = !skull && !volcano && !(Loc is MineShaft specialMine && specialMine.mineLevel > 120);
+            if (explicitModeOptions && !useModes)
+            {
+                yield return ActionResult.Fail("新 mode/target/target_floor/urgent 参数目前只支持普通矿洞；骷髅洞穴和火山请沿用 goal");
+                yield break;
+            }
+            if (useModes && mode == MineMode.Harvest && explicitModeOptions && miningGoal == MineGoal.Descent)
+                miningGoal = MineGoal.Balanced;
+            // 保留旧 goal=descent 的直接下楼语义。
+            if (useModes && mode == MineMode.Harvest && miningGoal == MineGoal.Descent && !explicitModeOptions)
+                mode = MineMode.Push;
+            bool targetedHarvest = useModes && IsTargetedMineHarvest(mode, material);
+            if (useModes && targetFloor.HasValue && !startLevel.HasValue && Loc is not MineShaft)
+            {
+                int elevator = Math.Min(Math.Min(MineShaft.lowestLevelReached, 120), targetFloor.Value) / 5 * 5;
+                startLevel = Math.Max(1, elevator);
+            }
+            if (useModes && targetFloor.HasValue && Loc is MineShaft existing && existing.mineLevel > targetFloor.Value)
+            {
+                yield return ActionResult.Fail($"当前已在第 {existing.mineLevel} 层，目标第 {targetFloor.Value} 层在上方；先回矿洞入口再坐电梯");
+                yield break;
+            }
+
+            if (useModes && NearestThreat(4) == null)
+                gearNote = AutoEquip();
 
             // 出发前先拦明显进不去的条件，免得白回农场整理
             if (skull && Loc is not MineShaft && !Player.hasSkullKey)
@@ -1272,7 +1554,7 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
                 // 120 层是普通矿洞的最底层，下面没有楼梯了：拿过骷髅钥匙以后再按 120 只能在这一层打转
-                if (target >= 120 && MineShaft.lowestLevelReached >= 120 && Game1.player.hasSkullKey)
+                if (target >= 120 && MineShaft.lowestLevelReached >= 120 && Game1.player.hasSkullKey && !targetFloor.HasValue)
                 {
                     yield return ActionResult.Fail("第 120 层是普通矿洞的最底层，下面没有了，骷髅钥匙也已经拿过，再去只能在这一层打转。"
                         + "按想要的东西选层：铜矿 start_level=5~35，铁矿 45~75，金矿 85~115（层越深宝石、晶球越好）；"
@@ -1320,22 +1602,24 @@ namespace BlindWhaleFarmer
 
             levels = Math.Clamp(levels, 1, 20);
             int startLvl = ((MineShaft)Loc).mineLevel;
-            int descended = 0;
+            string materialItemId = MineMaterialItemId(material);
+            int materialBefore = materialItemId != null ? MineMaterialCount(materialItemId) : 0;
+            int materialGained() => materialItemId != null ? Math.Max(0, MineMaterialCount(materialItemId) - materialBefore) : 0;
+            int descended = 0, matchingNodesMined = 0;
             var minedNodes = new MineNodeTally();
             var st = new FightStats();
             string stop = null;
             int pick = Util.FindTool<Pickaxe>();
-            if (pick < 0)
+            if (pick < 0 && !(useModes && targetFloor.HasValue && startLvl >= targetFloor.Value && mode is MineMode.Push or MineMode.Claim))
             {
                 yield return ActionResult.Fail("没有镐子，没法在矿洞里敲石头");
                 yield break;
             }
 
             int guard = 0;
-            int lastHp = Player.health;
             var loot = new List<string>();
             var chestNotes = new List<string>();
-            var skippedChests = new HashSet<Point>();
+            var skippedChests = new HashSet<(int level, Point tile)>();
             var skippedBoulders = new HashSet<Point>();
             // 走不到的石头（隔着岩浆、水、墙）：记下来不再试，接着试更远的，别因为最近几块够不着就停下
             var skippedStones = new HashSet<(int level, Point pt)>();
@@ -1351,8 +1635,11 @@ namespace BlindWhaleFarmer
             var skippedBlasts = new HashSet<Point>();
             var blastNotes = new List<string>();
             // 这一层是不是“有空”把东西收拾干净再走：体力、血量够，身边没怪，在这层待得还不到 90 分钟。
-            int levelSeen = -1, levelSince = 0;
-            while (descended < levels && guard++ < 400)
+            int levelSeen = -1, levelSince = 0, levelTicks = 0;
+            bool rewardVerified = false, huntFound = false, huntCompleted = false;
+            var attemptedDebris = new HashSet<Debris>();
+            var pickupNotes = new List<string>();
+            while (guard++ < 400)
             {
                 if (Loc is not MineShaft mine)
                 {
@@ -1375,9 +1662,39 @@ namespace BlindWhaleFarmer
                     stop = why;
                     break;
                 }
+                // 到达本段目标层仍需领取奖励；没有待尝试的箱子就结束，不能再敲石头或继续下楼。
+                bool milestoneReached = targetFloor.HasValue && mine.mineLevel >= targetFloor.Value;
+                bool atTarget = milestoneReached || descended >= levels;
+                if (targetCount.HasValue && materialGained() >= targetCount.Value)
+                {
+                    stop = $"指定物品背包净增加 {materialGained()}，已达到本段目标 {targetCount.Value}";
+                    break;
+                }
+                if (atTarget && !MineChests(mine).Any(c => !skippedChests.Contains((mine.mineLevel, c.tile))))
+                {
+                    if (useModes && mode == MineMode.Claim && milestoneReached && !rewardVerified)
+                        stop = "已到目标层，但没有确认任何奖励进入背包（宝箱可能已领过或空间不足）";
+                    break;
+                }
+                if (MineWorkNeedsFood())
+                {
+                    int foodsBefore = MineFoodCount();
+                    foreach (var s in MineRecoverHealth(false, o))
+                        yield return s;
+                    st.Eaten += Math.Max(0, foodsBefore - MineFoodCount());
+                    if (!o.Ok)
+                    {
+                        stop = o.Message;
+                        StopMineTrip(stop);
+                        break;
+                    }
+                }
                 if (Player.Stamina < 15)
                 {
                     stop = "体力不够了";
+                    StopMineTrip(stop);
+                    if (mineTrip != null)
+                        stop = MineRetreatMessage(stop);
                     break;
                 }
                 // 背包满了：敲出来的矿石、宝石捡不起来，再往下走就丢在这一层了
@@ -1392,6 +1709,9 @@ namespace BlindWhaleFarmer
                 if (TimeToHeadHome() is string late)
                 {
                     stop = late;
+                    StopMineTrip(stop);
+                    if (mineTrip != null)
+                        stop = MineRetreatMessage(stop);
                     break;
                 }
 
@@ -1400,17 +1720,26 @@ namespace BlindWhaleFarmer
                 {
                     levelSeen = mine.mineLevel;
                     levelSince = nowMin;
+                    levelTicks = Game1.ticks;
                     skippedShafts.Clear();
                 }
-                bool leisure = Player.Stamina >= Player.MaxStamina * 0.35f && Player.health >= Player.maxHealth * 0.5f && NearestThreat(4) == null
-                    && nowMin - levelSince <= 90 && !Player.isInventoryFull();
-                int reach = leisure && miningGoal == MineGoal.Balanced ? 200 : MineExtraRange;
+                bool floorBudget = nowMin - levelSince < (mode == MineMode.Harvest ? 40 : 20)
+                    && Game1.ticks - levelTicks < (mode == MineMode.Harvest ? 45 : 20) * 60;
+                bool harvesting = useModes && mode == MineMode.Harvest && floorBudget;
+                bool opportunistic = useModes && mode == MineMode.Push && !urgent && floorBudget;
+                if (targetedHarvest && !floorBudget)
+                {
+                    stop = "当前层采集时间预算已到，已停止定向采集；需要推进楼层时请单独使用 push";
+                    break;
+                }
+                int reach = useModes ? harvesting ? MineExtraRange : opportunistic ? 3 : 0 : MineExtraRange;
                 // 血量够、开过宝箱就先跳竖井：一次最多掉 45 点血，跳完仍要留三成血。
                 var shaft = NearestMineTile(mine, 174);
                 // 有竖井却走了楼梯，多半是血量不够安全跳（每层掉 3 点血）：记下来告诉玩家，别让人以为“有洞不跳”是 bug
-                if (shaft.HasValue && Player.health < ShaftSafeHealth && !chestNotes.Any(n => n.StartsWith("有竖井")))
+                if (!targetedHarvest && !segmented && shaft.HasValue && Player.health < ShaftSafeHealth && !chestNotes.Any(n => n.StartsWith("有竖井")))
                     chestNotes.Add($"有竖井但生命 {Player.health} 低于跳竖井要求的 {ShaftSafeHealth}（一次最多掉 45 点），所以没跳、走楼梯；吃点东西回血就会跳");
-                if (shaft.HasValue && !MineChests(mine).Any(c => !skippedChests.Contains(c.tile)) && (!skippedShafts.TryGetValue(shaft.Value, out int rocksThen) || minedNodes.Rocks >= rocksThen + 2) && Player.health >= ShaftSafeHealth)
+                // 竖井随机连降，无法保证只执行本段的 1~2 层。
+                if (!targetedHarvest && !segmented && shaft.HasValue && !MineChests(mine).Any(c => !skippedChests.Contains((mine.mineLevel, c.tile))) && (!skippedShafts.TryGetValue(shaft.Value, out int rocksThen) || minedNodes.Rocks >= rocksThen + 2) && Player.health >= ShaftSafeHealth)
                 {
                     int levelBefore = mine.mineLevel;
                     foreach (var s in JumpDownShaft(mine, shaft.Value, o))
@@ -1419,7 +1748,6 @@ namespace BlindWhaleFarmer
                     {
                         descended += below.mineLevel - levelBefore;
                         shaftJumps++;
-                        lastHp = Player.health; // 摔的那几点血不算挨打
                         continue;
                     }
                     skippedShafts[shaft.Value] = minedNodes.Rocks; // 走不过去或者没跳成：先照常敲石头，敲掉两块以后再试
@@ -1428,43 +1756,128 @@ namespace BlindWhaleFarmer
                         continue;
                 }
 
-                // 1) 清理靠近的怪（先保命再干活）。上一轮挨了打、身边却没有怪：多半是骷髅扔骨头、暗影萨满放法术这种远程怪，
-                //    只打 6 格以内永远碰不到它，会一直挨打、吃东西、敲不成石头（夏21 第 75、83 层就这样耗了几分钟），所以扩大范围去找它
-                bool sniped = Player.health < lastHp && NearestThreat(2) == null;
-                // 附近有萨满时多给点时间：它会回血、会逃，20 秒常常打不死
-                bool healerNear = LiveMonsters(mine).Any(m => IsHealer(m) && Util.Manhattan(m.TilePoint, Player.TilePoint) <= 10);
-                int swingsBefore = st.Swings;
-                foreach (var s in FightInner(sniped || healerNear ? 16 : 6, 0.4f, sniped || healerNear ? 45 : 20, st, o))
+                // 只处理马上威胁当前工作的近敌；远程损血不触发跨层追逐。
+                huntFound |= useModes && mode == MineMode.Hunt && LiveMonsters(mine)
+                    .Any(m => MineHuntMatches(m, huntTarget) && Util.Manhattan(m.TilePoint, Player.TilePoint) <= 3);
+                int killsBefore = st.Kills;
+                foreach (var s in FightInner(3, 0.6f, 12, st, o, defensiveOnly: true, allowClearing: !targetedHarvest))
                     yield return s;
-                // 扩大范围也一下没打着（远程怪隔着墙/岩浆，走不过去）：这一轮敲石头时不再因为远处的伤害停手，否则会原地打转
-                bool shooterUnreachable = sniped && st.Swings == swingsBefore;
-                lastHp = Player.health;
-                if (!o.Ok && o.Message.StartsWith("!"))
+                if (!o.Ok)
                 {
-                    stop = o.Message.Substring(1);
+                    stop = o.Message.TrimStart('!');
+                    StopMineTrip(stop);
                     break;
                 }
-                o.Succeed();
+                if (st.Kills > killsBefore)
+                    foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                        yield return s;
+                if (useModes && mode == MineMode.Hunt)
+                {
+                    bool hasTarget = LiveMonsters(mine).Any(m => MineHuntMatches(m, huntTarget)
+                        && Util.Manhattan(m.TilePoint, Player.TilePoint) <= 12);
+                    huntFound |= hasTarget;
+                    if (hasTarget && floorBudget)
+                    {
+                        foreach (var s in FightInner(12, 0.6f, 15, st, o, m => MineHuntMatches(m, huntTarget)))
+                            yield return s;
+                        foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                            yield return s;
+                        if (!o.Ok)
+                        {
+                            stop = o.Message.TrimStart('!');
+                            StopMineTrip(stop);
+                            break;
+                        }
+                        if (LiveMonsters(mine).Any(m => MineHuntMatches(m, huntTarget) && Util.Manhattan(m.TilePoint, Player.TilePoint) <= 12))
+                            continue;
+                    }
+                    if (huntFound)
+                    {
+                        huntCompleted = !LiveMonsters(mine).Any(m => MineHuntMatches(m, huntTarget));
+                        stop = huntCompleted ? "已完成当前层指定目标的狩猎；实际掉落以背包增量为准" : "狩猎时间预算已到，停止追逐指定目标";
+                        break;
+                    }
+                }
+
+                if (targetedHarvest)
+                {
+                    foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                        yield return s;
+                    if (targetCount.HasValue && materialGained() >= targetCount.Value)
+                    {
+                        stop = $"指定物品背包净增加 {materialGained()}，已达到本段目标 {targetCount.Value}";
+                        break;
+                    }
+                    if (NearestThreat(3) != null || Player.isInventoryFull()
+                        || Player.Stamina < Player.MaxStamina * 0.2f)
+                    {
+                        stop = NearestThreat(3) != null ? "附近威胁尚未解除，已停止定向采集"
+                            : Player.isInventoryFull() ? "背包已满，已停止定向采集" : "体力已到两成采集停止线";
+                        break;
+                    }
+                    (Point tile, List<Point> path)? reachable = null;
+                    foreach (var node in MineModeStones(mine, miningGoal, material, true)
+                        .Where(t => !skippedStones.Contains((mine.mineLevel, t.pt)))
+                        .OrderBy(t => Util.Manhattan(t.pt, Player.TilePoint)))
+                    {
+                        var stands = Pathfinder.AdjacentStandTiles(mine, node.pt);
+                        stands.RemoveAll(MineMonsterOccupies);
+                        var path = Pathfinder.FindPath(mine, Player.TilePoint, stands, 8000);
+                        if (path != null && path.Count <= 11 && !path.Skip(1).Any(MineMonsterOccupies))
+                        {
+                            reachable = (node.pt, path);
+                            break;
+                        }
+                    }
+                    if (reachable is not { } candidate)
+                    {
+                        stop = $"附近十格内没有安全可达的 {material} 目标矿脉；已停止采集，需要推进楼层时请单独使用 push";
+                        break;
+                    }
+                    foreach (var s in HarvestMineTarget(candidate.tile, candidate.path, material, pick, o))
+                        yield return s;
+                    bool gone = !mine.objects.TryGetValue(new Vector2(candidate.tile.X, candidate.tile.Y), out var remainingTarget)
+                        || !remainingTarget.IsBreakableStone();
+                    if (gone && Loc == mine)
+                        matchingNodesMined++;
+                    if (!o.Ok)
+                    {
+                        stop = o.Message;
+                        break;
+                    }
+                    if (!gone)
+                    {
+                        skippedStones.Add((mine.mineLevel, candidate.tile));
+                        st.Notes.Add($"({candidate.tile.X},{candidate.tile.Y}) 的目标矿脉敲了八下仍未破，本段不再重复尝试");
+                    }
+                    foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                        yield return s;
+                    continue;
+                }
 
                 // 2) 有宝箱先开（每 10 层的奖励箱、宝藏房），再找楼梯
-                if (MineChests(mine).Where(c => !skippedChests.Contains(c.tile)).Select(c => (Point?)c.tile).FirstOrDefault() is Point chestTile)
+                if (MineChests(mine).Where(c => !skippedChests.Contains((mine.mineLevel, c.tile))).Select(c => (Point?)c.tile).FirstOrDefault() is Point chestTile)
                 {
                     var took = new List<string>();
                     string chestNote = null;
-                    foreach (var s in OpenMineChest(mine, chestTile, took, n => chestNote = n))
+                    foreach (var s in OpenMineChest(mine, chestTile, took, n => chestNote = n, preserveInventory: segmented || useModes))
                         yield return s;
                     loot.AddRange(took);
+                    rewardVerified |= took.Count > 0 && (!targetFloor.HasValue || mine.mineLevel == targetFloor.Value);
                     // 点了也没拿到东西（打不开）：记下来，不再反复试
                     if (chestNote == null && took.Count == 0 && MineChests(mine).Any(c => c.tile == chestTile))
                         chestNote = $"({chestTile.X},{chestTile.Y}) 的宝箱没打开，可以试试 interact";
                     if (chestNote != null)
                     {
-                        skippedChests.Add(chestTile);
+                        skippedChests.Add((mine.mineLevel, chestTile));
                         chestNotes.Add(chestNote);
                     }
                     continue;
                 }
 
+                if (useModes && (harvesting || opportunistic))
+                    foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                        yield return s;
                 var me = Player.TilePoint;
                 var ladder = NearestMineTile(mine, 173);
                 var ladderRoute = ladder is Point ladderTile
@@ -1473,9 +1886,18 @@ namespace BlindWhaleFarmer
                 bool surrounded = !Pathfinder.Dirs.Any(d => Pathfinder.IsPassable(mine, me.X + d.X, me.Y + d.Y));
                 bool opening = blockedShaft || surrounded || (ladder.HasValue && ladderRoute == null);
                 bool Available(Point pt) => !skippedStones.Contains((mine.mineLevel, pt));
+                bool canDetour = (!useModes || harvesting || opportunistic) && !opening && Player.Stamina >= Player.MaxStamina * 0.2f
+                    && NearestThreat(3) == null && !Player.isInventoryFull();
+                // 采金属的分段优先处理够得着的矿脉，已有楼梯也要先看矿，矿不够近再下楼。
+                var localStones = useModes
+                    ? MineModeStones(mine, miningGoal, material, harvesting || opportunistic, opportunistic ? 3 : 10)
+                    : ScoredMineStones(mine, miningGoal);
+                var nearbyOre = (harvesting || segmented && miningGoal == MineGoal.Ore) && canDetour
+                    ? MineNodeNearExit(mine, miningGoal, ladderRoute,
+                        localStones.Where(t => t.score >= 8 && Available(t.pt)), useModes ? 10 : null) : null;
 
                 // 通路没被堵住才顺手捡地上的东西、劈木箱；赶楼层时直接找楼梯。
-                if (!opening && miningGoal != MineGoal.Descent && NearestThreat(3) == null
+                if ((!useModes || harvesting || opportunistic) && !opening && nearbyOre == null && miningGoal != MineGoal.Descent && NearestThreat(3) == null
                     && Player.health >= Player.maxHealth * 0.4f && !Player.isInventoryFull()
                     && MineExtras(mine, skippedExtras, reach).FirstOrDefault() is var extra && extra.obj != null)
                 {
@@ -1483,7 +1905,7 @@ namespace BlindWhaleFarmer
                     string extraName = extra.obj.DisplayName;
                     foreach (var s in GoAdjacent(extra.p, o))
                         yield return s;
-                    if (o.Ok)
+                    if (o.Ok && !MineWorkNeedsFood() && NearestThreat(3) == null)
                     {
                         foreach (var s in ClearObstacle(extra.p, o, maxHits: 12))
                             yield return s;
@@ -1494,9 +1916,14 @@ namespace BlindWhaleFarmer
                     else if (box)
                     {
                         containers++;
-                        var drops = new List<string>();
-                        foreach (var s in CollectDebris(new Rectangle(extra.p.X - 2, extra.p.Y - 2, 5, 5), drops, 30))
-                            yield return s;
+                        if (useModes)
+                        {
+                            foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                                yield return s;
+                        }
+                        else
+                            foreach (var s in CollectDebris(new Rectangle(extra.p.X - 2, extra.p.Y - 2, 5, 5), pickupNotes, 30))
+                                yield return s;
                     }
                     else
                         grabbed.Add(extraName);
@@ -1505,9 +1932,8 @@ namespace BlindWhaleFarmer
                 }
 
                 // 有楼梯且路通，体力有余就按目标顺手敲矿。路堵了直接去开路。
-                var nearLadder = !opening && ladderRoute != null && Player.Stamina >= Player.MaxStamina * 0.2f
-                    && NearestThreat(3) == null && !Player.isInventoryFull()
-                    ? MineNodeNearExit(mine, miningGoal, ladderRoute, ScoredMineStones(mine, miningGoal).Where(t => Available(t.pt))) : null;
+                var nearLadder = nearbyOre ?? (canDetour && ladderRoute != null
+                    ? MineNodeNearExit(mine, miningGoal, ladderRoute, localStones.Where(t => Available(t.pt)), useModes ? opportunistic ? 3 : 10 : null) : null);
                 if (ladder.HasValue && nearLadder == null)
                 {
                     foreach (var s in GoAdjacent(ladder.Value, o))
@@ -1527,6 +1953,9 @@ namespace BlindWhaleFarmer
                     }
                     o.Succeed();
                 }
+
+                if (MineWorkNeedsFood())
+                    continue;
 
                 // 没有现成通路要走时，炸一片石头省体力、找楼梯；骷髅洞穴里留 2 颗给木乃伊。
                 if (!opening && !ladder.HasValue && blastBombs < bombBudget && NearestThreat(4) == null
@@ -1548,8 +1977,7 @@ namespace BlindWhaleFarmer
                             else
                                 skippedBlasts.Add(spot.Tile);
                             o.Succeed();
-                            lastHp = Player.health;
-                            continue;
+                                        continue;
                         }
                     }
                 }
@@ -1557,10 +1985,14 @@ namespace BlindWhaleFarmer
                 // 仍然敲石头找楼梯。挡路时先敲身边或通往出口的石头；平时用评分抵掉一部分距离。
                 Point? digToward = blockedShaft ? shaft : ladder;
                 me = Player.TilePoint;
-                var stones = ScoredMineStones(mine, miningGoal).Where(t => Available(t.pt)).ToList();
-                var targets = nearLadder is { } near ? new[] { near.tile } : stones
+                // 寻找通路允许逐步向外探索，采集绕路只看当前位置十格内的节点。
+                var stones = (useModes ? MineModeStones(mine, miningGoal, material, false) : ScoredMineStones(mine, miningGoal))
+                    .Where(t => Available(t.pt)).ToList();
+                var closeStones = stones.Where(t => Util.Manhattan(t.pt, me) <= 10).ToList();
+                var searchStones = useModes && closeStones.Count > 0 ? closeStones : stones;
+                var targets = nearLadder is { } near ? new[] { near.tile } : searchStones
                     .OrderBy(t => Util.Manhattan(t.pt, me) + (surrounded ? 0 : digToward is Point exit
-                        ? Util.Manhattan(t.pt, exit) : -MineNodeDetour(t.score, miningGoal)))
+                        ? Util.Manhattan(t.pt, exit) : -(useModes && (!harvesting || Util.Manhattan(t.pt, me) > 10) ? 0 : MineNodeDetour(t.score, miningGoal))))
                     .ThenBy(t => opening ? Util.Manhattan(t.pt, me) : -t.score)
                     .Take(6).Select(t => t.pt);
                 bool hit = false, skippedStone = false;
@@ -1581,10 +2013,9 @@ namespace BlindWhaleFarmer
                     int hpBefore = Player.health;
                     for (int k = 0; k < 8 && mine.objects.ContainsKey(new Vector2(stone.X, stone.Y)); k++)
                     {
-                        // 被打了（包括远处飞来的骨头、法术）或者有怪贴上来：先停手，回到循环开头去打它。
-                        // 只有刚才确认打不到那只远程怪时，远处的伤害才不打断（生命低于四成照样停下吃东西）
-                        bool hurt = Player.health < hpBefore && !shooterUnreachable;
-                        if (hurt || NearestThreat(2) != null || Player.health < Player.maxHealth * 0.4f)
+                        // 损血或近敌打断采矿；下一轮先重新判断补给和近身威胁。
+                        bool hurt = Player.health < hpBefore;
+                        if (hurt || NearestThreat(2) != null || MineWorkNeedsFood())
                             break;
                         foreach (var s in UseToolOnce(pick, stone, o))
                             yield return s;
@@ -1604,7 +2035,11 @@ namespace BlindWhaleFarmer
                     break;
                 }
                 if (hit)
+                {
+                    foreach (var s in CollectSafeMineDebris(attemptedDebris, pickupNotes))
+                        yield return s;
                     continue;
+                }
                 // 这几块够不着，但这层还有别的石头没试过：下一轮试更远的
                 if (skippedStone && stones.Any(t => Available(t.pt)))
                     continue;
@@ -1630,7 +2065,7 @@ namespace BlindWhaleFarmer
                     target = BoulderTiles(corner).OrderBy(p => Util.Manhattan(p, Player.TilePoint)).First();
                     for (int k = 0; k < 25 && mine.resourceClumps.Contains(clump); k++)
                     {
-                        if (NearestThreat(2) != null || Player.health < Player.maxHealth * 0.4f || Player.Stamina < 15)
+                        if (NearestThreat(2) != null || MineWorkNeedsFood() || Player.Stamina < 15)
                             break;
                         foreach (var s in UseToolOnce(pick, target, o))
                             yield return s;
@@ -1650,36 +2085,42 @@ namespace BlindWhaleFarmer
                 if (smashed || (MineBoulders(mine).Any(b => !skippedBoulders.Contains(b.corner)) && Player.Stamina >= 15))
                     continue;
 
-                // 5) 没石头可敲：有些层要把怪全打完楼梯才出现
-                if (LiveMonsters(mine).Any())
+                // 清怪层也不能自动追遍地图；狩猎只处理显式目标，普通工作报告阻挡。
+                if (LiveMonsters(mine).Any() && !NearestMineTile(mine, 173).HasValue)
                 {
-                    foreach (var s in FightInner(60, 0.4f, 60, st, o))
-                        yield return s;
-                    if (!o.Ok && o.Message.StartsWith("!"))
-                    {
-                        stop = o.Message.Substring(1);
-                        break;
-                    }
-                    o.Succeed();
-                    if (NearestMineTile(mine, 173).HasValue)
-                        continue;
+                    stop = "附近没有可达石头或楼梯，可能需要清怪；已停止扩大追怪范围，可明确 hunt 目标后继续";
+                    break;
                 }
                 stop = NearestMineTile(mine, 174).HasValue
-                    ? "这一层只有竖井，没有楼梯，也没有能走到的石头了。现在生命 " + Player.health + "，不到 " + ShaftSafeHealth + "，没敢跳（每降一层掉 3 点血，一次最多掉 45 点）：先 eat 回血再 explore_mine，或者 travel_to 出去"
+                    ? segmented ? "这一层只有竖井；竖井会随机连降多层，本段未跳。请检查状态后决定是否用非分段模式继续，或 travel_to 出去"
+                    : "这一层只有竖井，没有楼梯，也没有能走到的石头了。现在生命 " + Player.health + "，不到 " + ShaftSafeHealth + "，没敢跳（每降一层掉 3 点血，一次最多掉 45 点）：先 eat 回血再 explore_mine，或者 travel_to 出去"
                     : "这一层找不到楼梯，也没有能走到的石头了（可以试试 use_tool 敲别处，或者 travel_to 出去）";
                 break;
             }
 
             int now = Loc is MineShaft m2 ? m2.mineLevel : 0;
+            if (targetedHarvest && stop == null)
+                stop = "定向采集已达到本段操作上限";
             string nodeSummary = minedNodes.Summary(miningGoal);
             string msg = $"从{MineLevelName(startLvl)}下到{(now > 0 ? MineLevelName(now) : "第 ? 层")}（下了 {descended} 层{(shaftJumps > 0 ? $"，其中跳了 {shaftJumps} 次竖井" : "")}），敲了 {minedNodes.Rocks} 块石头，打倒 {st.Kills} 只怪，吃了 {st.Eaten} 次东西；生命 {Player.health}/{Player.maxHealth}，体力 {(int)Player.Stamina}";
             msg += nodeSummary;
+            if (useModes)
+                msg += $"；模式 {mode.ToString().ToLowerInvariant()}"
+                    + (!string.IsNullOrEmpty(material) ? $"，只采 {material}" : "")
+                    + (targetFloor.HasValue ? $"，目标第 {targetFloor.Value} 层（{(now >= targetFloor.Value ? "已到达" : "未到达")}）" : "")
+                    + (mode == MineMode.Claim ? $"，奖励进入背包：{(rewardVerified ? "已验证" : "未验证")}" : "");
+            if (pickupNotes.Count > 0)
+                msg += "；" + string.Join("；", pickupNotes.Distinct());
+            if (targetCount.HasValue)
+                msg += $"；指定物品本段净增 {materialGained()}/{targetCount.Value}";
+            if (gearNote != null)
+                msg += "；" + gearNote;
             if (startNote != null)
                 msg += "。" + startNote;
             if (MummyNote(st, 12) is string mummyNote)
                 msg += "。" + mummyNote;
             if (blastBombs > 0)
-                msg += $"；用了 {blastBombs} 颗炸弹炸石头，炸掉 {blastStones} 块（其中矿石/宝石节点 {blastOres} 个），掉的东西都捡了";
+                msg += $"；用了 {blastBombs} 颗炸弹炸石头，炸掉 {blastStones} 块（其中矿石/宝石节点 {blastOres} 个），实际收获见背包增量";
             if (blastNotes.Count > 0)
                 msg += "；" + string.Join("；", blastNotes.Distinct());
             if (boulders > 0)
@@ -1696,9 +2137,20 @@ namespace BlindWhaleFarmer
                 msg += "；" + string.Join("；", st.Notes.Distinct());
             if (stop != null)
                 msg += "；停下原因：" + stop;
+            if (Loc is MineShaft currentMine && MineChests(currentMine).Any())
+                msg += "；当前层宝箱奖励尚未全部领取";
             if (clutter != null)
                 msg += "。" + clutter;
-            yield return descended > 0 || minedNodes.Rocks > 0 || st.Kills > 0 || loot.Count > 0 ? ActionResult.Success(msg) : ActionResult.Fail(msg);
+            bool madeProgress = descended > 0 || minedNodes.Rocks > 0 || st.Kills > 0 || loot.Count > 0
+                || useModes && mode == MineMode.Push && targetFloor.HasValue && now >= targetFloor.Value
+                || targetCount.HasValue && materialGained() >= targetCount.Value;
+            if (useModes && mode == MineMode.Claim)
+                madeProgress = rewardVerified || targetFloor.HasValue && now < targetFloor.Value && descended > 0;
+            if (useModes && mode == MineMode.Hunt && huntFound)
+                madeProgress = huntCompleted || st.Kills > 0;
+            if (targetedHarvest)
+                madeProgress = MineTargetHarvestSucceeded(targetCount, materialGained(), matchingNodesMined);
+            yield return madeProgress ? ActionResult.Success(msg) : ActionResult.Fail(msg);
         }
     }
 }

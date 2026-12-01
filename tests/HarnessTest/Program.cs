@@ -66,15 +66,17 @@ partial class Program
         TestVolcanoTravel(asm);
 
         var exec = tTools.GetMethod("Execute");
-        string r1 = await (Task<string>)exec.Invoke(tools, new object[] { "update_notes", "{\"notes\":\"种防风草\"}" });
+        Task<string> Execute(string name, string json) =>
+            (Task<string>)exec.Invoke(tools, new object[] { name, json, null });
+        string r1 = await Execute("update_notes", "{\"notes\":\"种防风草\"}");
         Check(r1.Contains("种防风草"), "update_notes 直接执行：" + r1);
-        string r2 = await (Task<string>)exec.Invoke(tools, new object[] { "no_such_tool", "{}" });
+        string r2 = await Execute("no_such_tool", "{}");
         Check(r2.StartsWith("失败"), "未知工具报错：" + r2);
-        string r3 = await (Task<string>)exec.Invoke(tools, new object[] { "move_to", "{bad json" });
+        string r3 = await Execute("move_to", "{bad json");
         Check(r3.StartsWith("失败"), "非法 JSON 报错：" + r3);
 
         // move_to 会排队到主线程；手动 Tick 一下。世界未就绪时应当失败而不是崩溃
-        var pending = (Task<string>)exec.Invoke(tools, new object[] { "move_to", "{\"x\":\"5\",\"y\":6}" });
+        var pending = Execute("move_to", "{\"x\":\"5\",\"y\":6}");
         tMain.GetMethod("Tick").Invoke(main, new object[] { false });
         tMain.GetMethod("Tick").Invoke(main, new object[] { false });
         string r4 = await pending;
@@ -83,7 +85,7 @@ partial class Program
         // ── 参数别名、必填检查（M1）：参数没问题的会排进动作队列，世界未就绪时报“游戏世界未就绪”；参数有问题的在排队前就被拦下 ──
         async Task<string> Run(string name, string json)
         {
-            var t = (Task<string>)exec.Invoke(tools, new object[] { name, json });
+            var t = Execute(name, json);
             for (int i = 0; i < 3 && !t.IsCompleted; i++)
                 tMain.GetMethod("Tick").Invoke(main, new object[] { false });
             return await t;

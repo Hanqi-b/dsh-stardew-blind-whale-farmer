@@ -232,8 +232,8 @@ namespace BlindWhaleFarmer
             return $"最近的水在{dir}边 ({p.X},{p.Y})，离你 {Util.Manhattan(p, from)} 格：先 move_to 走到那附近再 fish，或者换个地方（Beach、Mountain 的湖、Town/Forest 的河）";
         }
 
-        private const string BagFullForFishing = "背包满了，再钓拿不下的会掉在地上。想留在这里接着钓：能吃的东西（海草、藻类）直接 eat，真正的垃圾（报纸、破眼镜、浮木这类）才用 trash_item 扔掉，就能腾出位置。"
-            + "东西都要留的话，放进出货箱（ship_items）或者整理（tidy_backpack）：出货箱和箱子都在农场，这两个动作会把你带回 Farm，做完想接着钓要先 travel_to 回钓鱼的地方。体力够时别为了腾位置吃鱼";
+        internal const int FishingMaxCasts = 4;
+        private const string BagFullForFishing = "背包已满，停止抛竿。先卖鱼、回箱子存货或结束这趟";
 
         public IEnumerable<object> Fish(int casts, int? x, int? y, string direction)
         {
@@ -249,10 +249,10 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail("背包里没有鱼竿（第二天早上去海边找威利 Willy 会送你一根，或者在鱼店 FishShop 买）");
                 yield break;
             }
-            // 背包满时游戏会弹物品界面，拿不下的只能丢在地上，鱼就白钓了
-            if (Player.freeSpotsInInventory() == 0)
+            int freeSlots = Player.freeSpotsInInventory();
+            if (freeSlots == 0)
             {
-                yield return ActionResult.Fail(BagFullForFishing);
+                yield return ActionResult.Fail($"背包空位 {freeSlots} 个。{BagFullForFishing}");
                 yield break;
             }
             var bestRod = (FishingRod)Player.Items[rodIdx];
@@ -265,7 +265,7 @@ namespace BlindWhaleFarmer
                     : "这里不能钓鱼");
                 yield break;
             }
-            casts = Math.Clamp(casts, 1, 20);
+            casts = Math.Clamp(casts, 1, FishingMaxCasts);
 
             // ── 选钓鱼点 ──
             FishingSpot spot = null;
@@ -396,13 +396,10 @@ namespace BlindWhaleFarmer
                 summary += $"，其中 {splashCasts} 竿抛在冒泡的地方（咬钩快、鱼更好）";
             else if (!x.HasValue && SplashPoint(Loc) is Point far)
                 summary += $"。水面 ({far.X},{far.Y}) 在冒泡（抛中咬钩快、鱼更好），但从岸边抛不到那么远：钓鱼等级越高抛得越远（4 级、8 级各多一格）";
-            if (stopReason != null)
-                summary += $"（{stopReason}）";
-            if (stopReason == BagFullForFishing && EatInsteadHint() is string eatFirst)
-                summary += "。先看这个：" + eatFirst;
-            if (stopReason == BagFullForFishing && TripClutterHint("fish") is string clutter)
-                summary += "。" + clutter;
-            summary += $"，体力 {(int)Player.Stamina}，现在 {Util.TimeString(Game1.timeOfDay)}";
+            freeSlots = Player.freeSpotsInInventory();
+            if (freeSlots == 0)
+                stopReason ??= BagFullForFishing;
+            summary += $"，背包空位 {freeSlots} 个（{stopReason ?? "本批抛竿结束"}），体力 {(int)Player.Stamina}，现在 {Util.TimeString(Game1.timeOfDay)}";
             // 钓上来的大半是垃圾：这片水里没什么鱼（标准农场的小池塘就是这样），继续钓只是白花体力和时间
             if (caught.Count >= 2 && junk * 2 > caught.Count)
                 summary += $"。⚠ 在 {Loc.NameOrUniqueName} 这里钓上来的大半是垃圾（{junk}/{caught.Count}），这片水没什么鱼，别在这里钓了：用 travel_to 去 Beach（海边）、Mountain（山上的湖）或 Town / Forest（河）再 fish";

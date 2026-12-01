@@ -99,6 +99,14 @@ namespace BlindWhaleFarmer
                 yield return s;
             if (!o.Ok)
                 yield break;
+            int side = 2 * bomb.radius + 1;
+            if (Loc != loc || RectTiles(bombTile.X - bomb.radius, bombTile.Y - bomb.radius,
+                bombTile.X + bomb.radius, bombTile.Y + bomb.radius, side * side).Any(p => loc.isTileOnMap(p.X, p.Y)
+                    && AssetProtectionReason(loc, p) != null))
+            {
+                o.Fail("地点已变化，或范围内有活作物或受保护资产，未放炸弹");
+                yield break;
+            }
             if (Player.Items[bomb.idx]?.QualifiedItemId != bomb.id)
             {
                 o.Fail($"背包里没有{bomb.name}了");
