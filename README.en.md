@@ -4,7 +4,7 @@
 
 ## What this branch is designed for
 
-This branch builds on upstream v1.1.33 and focuses on better strategy for autonomous single-player Stardew Valley. The AI uses text observations and action results to plan farm work, fishing, and mining. It weighs time, energy, inventory space, and gold, and can prepare resources for future days. The mod performs the actions in the game and reports what happened so the AI can decide what to do next.
+This fork combines upstream v1.1.36 with improvements for autonomous single-player Stardew Valley. The AI uses text observations and action results to plan farm work, fishing, and mining. It weighs time, energy, inventory space, and gold, and can prepare resources for future days. The mod performs the actions in the game and reports what happened so the AI can decide what to do next.
 
 | Area | Changes in this branch |
 |---|---|
