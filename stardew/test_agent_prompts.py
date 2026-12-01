@@ -38,6 +38,7 @@ class AgentPromptTests(unittest.TestCase):
         self.assertNotIn("## 春季未完成或待核目标", prompt)
         self.assertIn("路线", planning_goals("第1年夏3日", self.current))
         self.assertIn("夏末前解锁矿洞电梯 80 层", planning_goals("第1年夏3日", self.current))
+        self.assertIn("没有合适的下矿目标", planning_goals("第1年夏3日", self.current))
 
     def test_executor_gets_one_pack_checklist_and_recovery_choices(self):
         with TemporaryDirectory() as temp:
