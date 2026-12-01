@@ -54,6 +54,7 @@ class AgentPromptTests(unittest.TestCase):
         self.assertIn("体力低于 15 点会暂停本段采矿", prompt)
         self.assertIn("已经触发的撤退要求持续有效", prompt)
         self.assertIn("体力降到 10 点或以下时停当前批次", prompt)
+        self.assertIn("优先用 `eat` 补体力再继续钓", prompt)
         self.assertIn("没有合适的下矿目标", prompt)
         self.assertNotIn("六成血量", prompt)
 
