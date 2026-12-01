@@ -1,5 +1,23 @@
 # 大肥鱼种白饭 Blind Whale Farmer
 
+[简体中文](README.md) · [English](README.en.md)
+
+## 这一分支的设计目标
+
+本分支基于上游 v1.1.33，为 AI 自主单人游玩《星露谷物语》设计。AI 根据文字游戏状态和动作回执安排农活、钓鱼和下矿，在有限的时间、体力、背包和金币之间取舍，并为后续游戏日积累资源。模组执行游戏动作，再把结果交给 AI，供它决定下一步。
+
+| 场景 | 分支改动 |
+|---|---|
+| 矿洞 | `explore_mine` 提供采集、推进、领箱和狩猎四种模式。普通矿洞分段推进，每次最多两层。定向采集只挖当前层安全可达的目标矿脉，以背包净增量核对收获。打斗和 `retreat_mine` 根据附近威胁、实际掉血和撤退路线判断是否需要补给。 |
+| 清障和资产 | `clear_area` 一批处理石头、杂草、树枝、普通树和树桩。活作物、果树和已挂树液采集器的树会被跳过。用 `protect_asset` 可以给预留地块或计划挂采集器的树登记保护，记录随存档保留。 |
+| 时间和体力 | 农活尽量留约 10 点体力。离开农场时按路程留返家时间，路线未知时从 22:00 起提醒返程。农场工作在 24:00 收工。 |
+| 钓鱼和制作 | `prepare_fishing` 先查已有渔具和鱼饵，按需补货。`fish` 每批最多四竿，回报空格数，背包满时停。`craft_plan` 在制作前核对已解锁配方、背包和箱子里的材料，并标出保留材料。 |
+| 节日和消费 | 春 13 日复活节入场后，可在找彩蛋开始前通过 `open_shop` 打开皮埃尔的摊位，再用 `buy` 买草莓种子。单人 MCP 动作可返回结构化的扣款、部分物品消耗以及动作前后的金币、体力和生命。 |
+
+要使用本分支的改动，请从本分支[编译源码](#从源码编译)并安装生成的模组。
+
+## 项目简介
+
 **让 DeepSeek 不靠视觉玩星露谷**：闭着眼睛也能种田（种白饭）的大肥鱼 🐋🍚
 
 `dsh-stardew-blind-whale-farmer`：一个 SMAPI 星露谷模组，加一个 DeepSeek Harness（DSH）插件。
@@ -17,17 +35,18 @@
 1. **安装 SMAPI**（星露谷的模组加载器）
    - 下载：<https://smapi.io>（开发时用的是 SMAPI 4.5.2 + 游戏 1.6.15）
    - 解压后运行安装程序（Windows 是 `install on Windows.bat`），按提示选择游戏目录
-   - Steam 里给星露谷设置启动选项：`"<游戏目录>\StardewModdingAPI.exe" %command%`
-2. **安装本模组**（三选一）：
+   - Windows 上用 Steam 启动时，给星露谷设置启动选项：`"<游戏目录>\StardewModdingAPI.exe" %command%`
+2. **安装本模组**。从本分支源码安装可使用上面的分支改动，另外两种是上游的安装方式：
    - **用 DSH 的话最省事**：在 DSH 的插件市场装 dsh-stardew-blind-whale-farmer。插件自带编译好的模组，会自动装进游戏的 `Mods`（游戏开着时等关了再装）；以后在插件市场点“更新”，插件和模组一起更新。找不到游戏目录时，在插件的配置卡片里填“星露谷目录”。插件会把你改过的设置另存一份到 DSH 目录下的 `dsh-stardew-blind-whale-farmer/settings-backup.json`；更新插件后设置如果回到了默认值，会自动从这份备份恢复。
    - 从 GitHub Releases 下载压缩包，把里面的 `BlindWhaleFarmer` 文件夹放进游戏目录的 `Mods` 里。
-   从源码安装的话，在仓库根目录运行（会自动在 Steam / GOG 的安装位置找游戏，包括装在其他盘的 Steam 库）：
+   Windows 上从本分支源码安装时，在仓库根目录运行以下命令。脚本会查找 Steam 和 GOG 的安装位置，包括其他盘的 Steam 库。
    ```bash
    powershell -ExecutionPolicy Bypass -File build.ps1
    ```
    ```bash
    powershell -ExecutionPolicy Bypass -File install.ps1
    ```
+   Linux 见[从源码编译](#从源码编译)。
 3. **填 API Key**：打开 `游戏目录\Mods\BlindWhaleFarmer\config.json`（用压缩包安装的，先通过 SMAPI 启动一次游戏，这个文件会自动生成；以后更新解压覆盖也不会清掉你的设置），把 `ApiKey` 填成你的 DeepSeek Key（<https://platform.deepseek.com>）。也可以不写在文件里，改设系统环境变量 `DEEPSEEK_API_KEY`。
 
 ## 使用
@@ -133,18 +152,18 @@ SMAPI 控制台命令（调试用）：
 - 背包里能捐给博物馆的东西、能交给社区中心收集包的材料
 - 附近能不能钓鱼；矿洞层数、下楼梯/竖井/电梯/出口的坐标
 
-## AI 能做什么（72 个工具）
+## AI 能做什么
 
 | 类别 | 工具 |
 |---|---|
 | 移动 | `move_to`（A* 寻路）、`travel_to`（跨地图自动规划路线，会自动开门） |
 | 单个操作 | `use_tool`、`interact`（聊天/开门/捡东西/收机器/送礼）、`place_item`、`eat`、`use_item`（读书、读秘密纸条、用图腾、吹马笛） |
-| 批量农活 | `till_area`（不给坐标只给格数就挨着田扩）、`plant_seeds`、`water_crops`（水壶空了自动去灌水）、`harvest_crops`、`clear_area`（不给坐标就清自己周围）、`forage`（把地图上的野生采集物挨个采了） |
-| 钓鱼 | `fish`（自动找岸边、按钓鱼等级算抛竿力度、等咬钩、提竿、自动玩钓鱼小游戏、收宝箱，一次最多连钓 20 竿） |
+| 批量农活 | `till_area`（不给坐标只给格数就挨着田扩）、`plant_seeds`、`water_crops`（水壶空了自动去灌水）、`harvest_crops`、`clear_area`（不给坐标就清自己周围）、`fell_trees`（砍树并清树桩）、`protect_asset`（保护指定地块和资产）、`forage`（把地图上的野生采集物挨个采了） |
+| 钓鱼 | `prepare_fishing`（查渔具和鱼饵库存）、`fish`（自动找岸边、按钓鱼等级算抛竿力度、等咬钩、提竿、自动玩钓鱼小游戏、收宝箱，每批最多四竿） |
 | 动物 | `care_animals`（自动进每个鸡舍/畜棚：捡蛋和羊毛、清空自动采集器、食槽放干草、摸动物、挤奶/剪毛；可开关动物门） |
 | 经营 | `build`（找 Robin 建造/升级建筑，自动找空地；`action=move` 找 Robin 免费当场移动农场建筑；方尖碑、黄金时钟、祝尼魔小屋这些魔法建筑会自己去法师塔建）、`upgrade_house`、`buy_animal`（找 Marnie 买动物，自动入住、起名）、`crack_geodes`（找 Clint 砸晶球）、`upgrade_tool`（找 Clint 升级/领取工具）、`quest_board`（告示板委托）、`special_orders`（刘易斯家门口的特别订单、齐先生核桃房的齐挑战：看内容、接订单、查进度）、`special_order_dropbox`（把订单要的东西放进指定地点的投递箱）、`prize_machine`（领订单奖券、去刘易斯家的奖券机换奖品）、`repair_boat`（交材料修威利去姜岛的船；修好后 `travel_to` 会自己坐船来回）、`feed_parrot`（给姜岛的鹦鹉交金核桃解锁东西）、`collect_walnuts`（摇核桃灌木、挖地下埋着的金核桃）、`mastery`（五项技能满级后去精通洞穴领精通奖励）、`mermaid_show`（夜市看美人鱼表演、敲贝壳拿珍珠）、`joja`（Joja 路线：办会员、买社区发展项目和电影院）、`field_office`（姜岛考察站：交化石、答调查、领奖励）、`grandpa`（爷爷的评价：看分数、放钻石重新评价、领雕像） |
 | 进度 | `perfection`（完美度每一项还缺什么）、`monster_goals`（冒险家公会的怪物讨伐进度） |
-| 冒险 | `fight`（自动靠近打怪，血少自动吃回血食物）、`explore_mine`（自动打怪、敲石头找楼梯、往下走，附近有矿石宝石节点会先敲，可坐电梯直达；`where=volcano` 爬姜岛火山：浇冷岩浆、踩机关开关开门，一直到火山口）、`use_bomb`（放炸弹并跑出爆炸范围；打倒的木乃伊会自动用炸弹炸死） |
+| 冒险 | `fight`（打怪，根据威胁和掉血判断补给）、`explore_mine`（普通矿洞按模式采集、推进、领箱或狩猎；`where=volcano` 爬姜岛火山：浇冷岩浆、踩机关开关开门，一直到火山口）、`retreat_mine`（从矿洞沿出口撤回农场）、`use_bomb`（放炸弹并跑出爆炸范围；打倒的木乃伊会自动用炸弹炸死） |
 | 生活 | `cook`（厨房做菜，冰箱材料也能用）、`check_crab_pots`（收蟹笼、补鱼饵）、`pan`（自己找淘盘点、走过去淘矿）、`furniture`（列出、拿起、放下、移动、旋转家具，严格遵守游戏权限与摆放规则） |
 | 联机 | `say`（在游戏聊天里说话）、`set_mode`（换联机模式）、`wait_chat`（等别人说话）、`follow`（跟着别的玩家走）、`propose`（拿结婚戒指向别的玩家求婚）、`sleep` 可传 `with`/`location` 跟指定玩家一起睡 |
 | 起名 | `set_name`（给孩子、刚出生的动物起名） |
@@ -217,15 +236,14 @@ AI 收到的提示分两部分：
 
 ## 已知限制
 
-- **钓鱼**：小游戏由模组按帧自动操作（模型只决定去哪钓、钓几竿）。用复刻的小游戏物理离线模拟过：难度 70 以下的普通鱼几乎都能钓上，难度 90 以上的（传说鱼等）钓鱼等级低时成功率很低。蟹笼、鱼饵/浮漂的装配没有专门支持。
-- **战斗比较朴素**：`fight` / `explore_mine` 的策略是“靠近、挥最好的近战武器、血少就吃”，不会走位躲技能、不用弹弓和炸弹，矿洞深层（40 层以后）和骷髅洞穴会很危险。竖井不会自动跳。
+- **钓鱼**：小游戏由模组按帧自动操作（模型只决定去哪钓、钓几竿）。用复刻的小游戏物理离线模拟过：难度 70 以下的普通鱼几乎都能钓上，难度 90 以上的（传说鱼等）钓鱼等级低时成功率很低。
+- **战斗**：以近战为主，深层矿洞和骷髅洞穴仍有风险。竖井不会自动跳。
 - 动物：喂干草直接调用游戏的 `feedAllAnimals`（从筒仓扣干草放进食槽，结果和手动放一样，但省掉了来回走到饲料槽取干草）。孵蛋没有专门支持。
 - 建造时位置由程序自动选（农舍附近、不压耕地和树），也可以指定坐标；拆除、移动、换皮肤没有支持。
 - 装修、节日里的小游戏（找彩蛋、冰钓比赛、展览会小游戏、夏威夷宴会放汤）、特别订单（Special Orders）没有专门支持（可以用 `interact`/`menu_click` 硬来，效果看模型发挥）。
 - **节日**：`festival enter` 入场 → `greet` 挨个打招呼加好感 → `start` 找刘易斯开始主活动，主活动结束游戏会送你回农场。不参加的话，节日进行中 `travel_to` 不会走进或路过节日地图（一进去时间就停住、普通工具都用不了）。节日专题攻略里有每个节日的玩法。
 - **晚上**：19:00 以后状态里会显示“回家上床大约要多少分钟”（按回家路线的距离和走路速度估算）；来不及在 24:00 前躺下或体力快见底时，每个动作结果后面都会附上警告。
 - 寻路只在当前地图内做 A*，跨地图靠出口图做 BFS；个别特殊入口（比如需要钥匙的门、沙漠巴士）可能走不通，会返回失败原因。
-- 只支持单人模式。
 
 ## 目录结构
 
@@ -278,4 +296,13 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 powershell -ExecutionPolicy Bypass -File test.ps1
 ```
 
-脚本会自动在 Steam（包括其他盘的 Steam 库）和 GOG 的默认位置找游戏。找不到、或者 dotnet 不在 PATH 里时，把 `local.ps1.example` 复制成 `local.ps1` 填上路径。直接用 `dotnet build` 也行，设置环境变量 `STARDEW_PATH` 指向游戏目录即可。
+脚本会自动在 Steam（包括其他盘的 Steam 库）和 GOG 的默认位置找游戏。找不到、或者 dotnet 不在 PATH 里时，把 `local.ps1.example` 复制成 `local.ps1` 填上路径。
+
+Linux 上，从仓库根目录运行以下命令。路径填包含 `Stardew Valley.dll` 和 `StardewModdingAPI.dll` 的目录。
+
+```sh
+export STARDEW_PATH="/path/to/Stardew Valley"
+dotnet build BlindWhaleFarmer/BlindWhaleFarmer.csproj -c Release
+```
+
+关闭游戏后，将 `BlindWhaleFarmer/bin/Release/net6.0/` 中的 `BlindWhaleFarmer.dll`、`manifest.json` 和 `guide/` 复制到游戏目录的 `Mods/BlindWhaleFarmer/`。如果 SMAPI 装在单独的目录，可用 `SMAPI_PATH` 指定。
