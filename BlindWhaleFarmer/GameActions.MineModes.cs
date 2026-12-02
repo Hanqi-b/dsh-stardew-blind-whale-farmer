@@ -132,6 +132,11 @@ namespace BlindWhaleFarmer
                 }
                 if (!mine.objects.TryGetValue(new Vector2(stone.X, stone.Y), out var node) || !node.IsBreakableStone())
                     yield break;
+                if (MineStaminaPause(Player.Stamina) is string pause)
+                {
+                    outcome.Fail(pause);
+                    yield break;
+                }
                 if (!MineStoneMatchesTarget(node.ItemId, GetMineNodeTier(node, mine), material))
                 {
                     outcome.Fail("目标位置已不再是匹配的矿脉，已停手");

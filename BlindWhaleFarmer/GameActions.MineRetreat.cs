@@ -40,7 +40,6 @@ namespace BlindWhaleFarmer
             int beforeTime = ToMinutes(Game1.timeOfDay);
             int lowestHealth = Player.health;
             int beforeFood = MineFoodCount();
-            StopMineTrip("已主动撤退");
             HaltMineActivity();
             mineRetreat = new MineRetreatState { LastHealth = Player.health };
             var result = new Outcome();

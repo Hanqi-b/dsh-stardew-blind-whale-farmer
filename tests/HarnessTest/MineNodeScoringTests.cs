@@ -111,17 +111,23 @@ partial class Program
         const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
         var check = tripType.GetMethod("Check", instance);
         tripType.GetMethod("RegisterReturnBy", instance).Invoke(trip, new object[] { 2200 });
-        object Stop(int hp, int time) => check.Invoke(trip, new object[] { hp, 100, time, true });
+        object Stop(int hp, int time, bool inMine = true, bool bombInProgress = false) =>
+            check.Invoke(trip, new object[] { hp, time, inMine, bombInProgress });
         var staminaPause = actions.GetMethod("MineStaminaPause", flags);
         string Pause(float stamina) => (string)staminaPause.Invoke(null, new object[] { stamina });
-        Check(Pause(14) is string low && low.Contains("补充体力") && Stop(46, 1410) == null
-            && Pause(119) == null && Stop(89, 1420) == null,
-            "体力14只暂停本段，补到119后可以继续同一趟");
-        Check(Pause(14.9f) != null && Pause(15) == null, "低于15点才触发体力暂停");
+        Check(Pause(14) is string low && low.Contains("补充体力") && Stop(110, 1220) == null
+            && Pause(52) == null && Stop(110, 1220) == null,
+            "体力14只暂停本段，补到52后同一趟可以继续");
+        Check(Pause(14.9f) != null && Pause(15) == null && Pause(36) == null,
+            "定向采矿沿用15点暂停线，36点仍可采集");
+        Check(Stop(0, 1800) is string exhausted && exhausted.Contains("生命耗尽") && Stop(50, 1810) == null,
+            "生命耗尽只阻止当下动作，恢复后不沿用历史失败");
         Check(Stop(59, 2100) == null && Stop(45, 2110) == null
             && Stop(45, 2200) is string deadline && Equals(deadline, Stop(100, 2210)),
             "血量低于六成不会锁死矿洞行程，到了截止时间才取消本趟");
-        Check(Pause(119) == null && Stop(89, 2220) is string late && late.Contains("返程截止"),
+        Check(Pause(119) == null && Stop(89, 2220, inMine: false) is string late && late.Contains("返程截止"),
             "补足体力也不能解除已触发的返程要求");
+        Check(Stop(89, 2200, bombInProgress: true) == null && Stop(89, 2210) != null,
+            "已放炸弹时先完成逃逸，再按返程时刻收工");
     }
 }

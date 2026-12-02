@@ -10,13 +10,12 @@ namespace BlindWhaleFarmer
 {
     internal sealed partial class GameActions
     {
-        // 只记录当前单人行程，不写存档。离开矿层后仍保留，避免在入口立即重新下矿绕过撤退要求。
+        // 只记录本趟单人行程的返程时刻和近期掉血。失败结果由当前动作报告。
         internal sealed class MineTripSafety
         {
             internal ulong SaveId;
             internal uint Day;
             internal int? ReturnBy;
-            internal string StopReason;
             private int lastHealth = -1;
             private int recentHit;
             private int lastHitTick;
@@ -27,13 +26,9 @@ namespace BlindWhaleFarmer
                     ReturnBy = returnBy;
             }
 
-            internal string Check(int health, int maxHealth, int time, bool inMine)
-            {
-                if (StopReason == null)
-                    StopReason = inMine && health <= 0 ? "生命耗尽，已结束本趟"
-                        : MineSegmentStopReason(health, maxHealth, time, false, ReturnBy);
-                return StopReason;
-            }
+            internal string Check(int health, int time, bool inMine, bool bombInProgress) =>
+                inMine && health <= 0 ? "当前生命耗尽，无法行动"
+                    : MineDeadlineStop(time, ReturnBy, bombInProgress);
 
             internal int ObserveDamage(int health, int tick)
             {
@@ -76,13 +71,19 @@ namespace BlindWhaleFarmer
             if (Context.IsMultiplayer || (!exploring && Loc is not MineShaft))
                 return null;
             mineTrip?.RegisterReturnBy(returnBy);
-            string reason = mineTrip?.Check(Player.health, Player.maxHealth, Game1.timeOfDay, Loc is MineShaft)
-                ?? (exploring ? MineSegmentStopReason(Player.health, Player.maxHealth, Game1.timeOfDay, false, returnBy) : null);
-            return reason == null ? null : MineRetreatMessage(reason);
+            return mineTrip?.Check(Player.health, Game1.timeOfDay, Loc is MineShaft, mineBombInProgress)
+                ?? (exploring ? MineDeadlineStop(Game1.timeOfDay, returnBy, mineBombInProgress) : null);
         }
 
+        private static string MineDeadlineStop(int time, int? returnBy, bool bombInProgress = false) =>
+            !bombInProgress && returnBy is int deadline && time >= deadline
+                ? MineRetreatMessage($"已到返程截止时间 {Util.TimeString(deadline)}") : null;
+
         private static string MineRetreatMessage(string reason) => reason
-            + "；已停止本趟矿洞工作，尚未实际撤离。请调用 retreat_mine 沿出口梯回农场";
+            + "。请调用 retreat_mine 沿出口梯回农场";
+
+        private static string MinePausedMessage(string reason) => reason.TrimStart('!')
+            + "。已暂停当前动作。补给、换位或换装备后按现场情况重试，无法安全继续就撤离";
 
         /// <summary>保留足以应付附近威胁的生命值。撤退时只保留过危险区所需的余量。</summary>
         internal static int MineHealthReserve(int maxHealth, int threats, int expectedHit, int recentHit,
@@ -151,12 +152,6 @@ namespace BlindWhaleFarmer
                 outcome.Fail($"吃了 {food.DisplayName}，生命 {before}→{after}，当前威胁仍超出安全余量");
             else
                 outcome.Succeed($"吃了 {food.DisplayName}，生命 {before}→{after}");
-        }
-
-        private void StopMineTrip(string reason)
-        {
-            if (mineTrip != null && mineTrip.StopReason == null)
-                mineTrip.StopReason = reason;
         }
 
         private static void HaltMineActivity()

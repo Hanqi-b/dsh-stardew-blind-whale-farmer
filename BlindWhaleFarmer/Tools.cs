@@ -365,7 +365,7 @@ namespace BlindWhaleFarmer
                 j => () => a.CheckCrabPots(OptStr(j, "location")),
                 P("location", "string", "蟹笼所在地点（可省略=当前地点）", false));
 
-            Add("fight", "迎击附近的怪物，优先打已进入攻击范围的目标。矿洞内按当前威胁和掉血判断补给，无法维持安全余量时停止。最长约 2 分钟。", 150,
+            Add("fight", "迎击附近的怪物，优先打已进入攻击范围的目标。矿洞内按当前威胁和掉血判断补给，暂停后可处理原因并重新判断。最长约 2 分钟。", 150,
                 j => () => a.Fight(OptInt(j, "radius") ?? 12, OptInt(j, "min_health_percent") ?? 40),
                 P("radius", "integer", "搜寻怪物的最大距离（格），默认 12；矿洞战斗仍限制追击", false),
                 P("min_health_percent", "integer", "调整生命余量的保守程度，默认 40；非矿洞维持原回血百分比阈值", false));
@@ -373,7 +373,7 @@ namespace BlindWhaleFarmer
             Add("retreat_mine", "从普通矿洞或骷髅洞穴沿真实入口出口梯撤回农场。掉血时由撤退动作重判路径，补给只用于穿过危险区；实际到农场才返回成功。", 300,
                 _ => () => a.RetreatMine());
 
-            Add("explore_mine", "普通矿洞默认采集。带装备和食物，每段最多两层。先收安全的矿和掉落，需要时推进电梯、领箱或刷目标掉落。达到回程时刻或无法保持安全就调用 retreat_mine。", 900,
+            Add("explore_mine", "普通矿洞默认采集。带装备和食物，每段最多两层。先收安全的矿和掉落，需要时推进电梯、领箱或刷目标掉落。体力低于 15 点会暂停本段，补给后可以从当前层继续判断。达到回程时刻或无法保持安全就调用 retreat_mine。", 900,
                 j => () => a.ExploreMine(OptInt(j, "levels") ?? 2, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal"),
                     OptBool(j, "segmented") ?? true, OptInt(j, "return_by"), OptStr(j, "mode"),
                     OptStr(j, "target"), OptInt(j, "target_floor"), OptBool(j, "urgent") ?? false, OptInt(j, "target_count")),

@@ -29,6 +29,7 @@ namespace BlindWhaleFarmer
 
         /// <summary>引信从放下到爆炸的帧数（2.4 秒）。</summary>
         private const int BombFuseTicks = 144;
+        private bool mineBombInProgress;
 
         /// <summary>背包里有的炸弹（小的在前）。</summary>
         private static List<(int idx, string id, int radius, string name)> BombsInBag()
@@ -122,36 +123,45 @@ namespace BlindWhaleFarmer
                 o.Fail($"{bomb.name}没放下去（({bombTile.X},{bombTile.Y}) 可能被占了）");
                 yield break;
             }
-            int placedAt = Game1.ticks;
-            // 放下了：马上跑。路线从现在站的地方重新算
-            var run = EscapePath(loc, Player.TilePoint, bombTile, bomb.radius);
-            if (run != null)
+            // 定时收工可以等放下的炸弹处理完，不能在逃逸途中取消协程。
+            mineBombInProgress = true;
+            try
             {
-                var walk = new Outcome();
-                foreach (var s in WalkPath(run, walk))
-                    yield return s;
-            }
-            // 等它炸完（引信 + 一点余量）；时间停着（开了界面）时引信也停，所以按“时间在走的帧”数。
-            // 等的时候怪贴上来就挥武器打它（原地挥，不会走回爆炸范围里）
-            int weapon = BestWeapon();
-
-            for (int waited = 0, t = 0; waited < BombFuseTicks + 30 && t < 1200; t++)
-            {
-                if (weapon >= 0 && Game1.shouldTimePass() && NearestThreat(1) is Monster near)
+                int placedAt = Game1.ticks;
+                // 放下了：马上跑。路线从现在站的地方重新算
+                var run = EscapePath(loc, Player.TilePoint, bombTile, bomb.radius);
+                if (run != null)
                 {
-                    int t0 = Game1.ticks;
-                    foreach (var s in SwingAt(weapon, near, DirToward(Player.StandingPixel, near.GetBoundingBox().Center)))
+                    var walk = new Outcome();
+                    foreach (var s in WalkPath(run, walk))
                         yield return s;
-                    int spent = Math.Max(1, Game1.ticks - t0);
-                    waited += spent;
-                    t += spent;
-                    continue;
                 }
-                if (Game1.shouldTimePass())
-                    waited++;
-                yield return null;
+                // 等它炸完（引信 + 一点余量）；时间停着（开了界面）时引信也停，所以按“时间在走的帧”数。
+                // 等的时候怪贴上来就挥武器打它（原地挥，不会走回爆炸范围里）
+                int weapon = BestWeapon();
+
+                for (int waited = 0, t = 0; waited < BombFuseTicks + 30 && t < 1200; t++)
+                {
+                    if (weapon >= 0 && Game1.shouldTimePass() && NearestThreat(1) is Monster near)
+                    {
+                        int t0 = Game1.ticks;
+                        foreach (var s in SwingAt(weapon, near, DirToward(Player.StandingPixel, near.GetBoundingBox().Center)))
+                            yield return s;
+                        int spent = Math.Max(1, Game1.ticks - t0);
+                        waited += spent;
+                        t += spent;
+                        continue;
+                    }
+                    if (Game1.shouldTimePass())
+                        waited++;
+                    yield return null;
+                }
+                o.Succeed($"{bomb.name}在 ({bombTile.X},{bombTile.Y}) 炸了" + (Game1.ticks - placedAt > 0 && Chebyshev(Player.TilePoint, bombTile) <= bomb.radius ? "（没完全跑出范围，可能挨了一下）" : ""));
             }
-            o.Succeed($"{bomb.name}在 ({bombTile.X},{bombTile.Y}) 炸了" + (Game1.ticks - placedAt > 0 && Chebyshev(Player.TilePoint, bombTile) <= bomb.radius ? "（没完全跑出范围，可能挨了一下）" : ""));
+            finally
+            {
+                mineBombInProgress = false;
+            }
         }
 
         /// <summary>
