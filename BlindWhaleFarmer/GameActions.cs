@@ -213,11 +213,12 @@ namespace BlindWhaleFarmer
                 bool nextGate = Pathfinder.GateAt(loc, path[i]) != null;
                 bool nextOpenableDoor = Pathfinder.ClosedDoor(loc, path[i]) is { } cd && Pathfinder.CanOpenDoor(loc, cd);
                 bool nextPassable = Pathfinder.IsPassable(loc, path[i].X, path[i].Y) || nextGate || nextOpenableDoor;
-                if (fieldWork && (WorkLimit(loc) != null || !nextPassable))
+                string fieldBlock = fieldWork ? FieldExecutionBlock(loc) : null;
+                if (fieldWork && (fieldBlock != null || !nextPassable))
                 {
                     Player.Halt();
                     Player.FarmerSprite.StopAnimation();
-                    o.Fail(WorkLimit(loc) ?? "去田里的路被新障碍挡住了");
+                    o.Fail(fieldBlock ?? "去田里的路被新障碍挡住了");
                     yield break;
                 }
                 if (!fieldWork && !nextPassable)
@@ -5533,7 +5534,8 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail("已经卖完了");
                 yield break;
             }
-            if (salable is SObject { Category: SObject.baitCategory, IsRecipe: false })
+            var notes = new List<string>();
+            if ((baitTarget.HasValue || !force) && salable is SObject { Category: SObject.baitCategory, IsRecipe: false })
             {
                 var rod = BestFishingRod();
                 if (rod?.CanUseBait() != true)
@@ -5541,59 +5543,42 @@ namespace BlindWhaleFarmer
                 int carried = FishingBaitOwned(rod);
                 int stored = FishingBaitStored(rod);
                 int target = baitTarget ?? DefaultFishingBaitCount;
-                count = Math.Min(count, BaitPurchaseShortfall(target, carried, stored));
-                if (count == 0)
+                int shortage = BaitPurchaseShortfall(target, carried, stored);
+                if (baitTarget.HasValue)
                 {
-                    yield return ActionResult.Fail($"鱼饵库存够用：鱼竿和背包 {carried} 个，箱子 {stored} 个，目标 {target} 个。需要时用 take_items 先取箱里的鱼饵");
-                    yield break;
+                    // prepare_fishing 明确按目标库存补给。buy 自己只报告库存。
+                    count = Math.Min(count, shortage);
+                    if (count == 0)
+                    {
+                        yield return ActionResult.Fail($"鱼饵库存已达目标 {target} 个。鱼竿和背包 {carried} 个，箱子 {stored} 个");
+                        yield break;
+                    }
+                }
+                else if (count > shortage)
+                    notes.Add($"鱼竿和背包已有 {carried} 个鱼饵，箱子 {stored} 个，供安排后续出钓时参考");
+            }
+            if (!force)
+            {
+                if (salable is SObject bookItem
+                    && BuyBookAdvice(bookItem.Category, bookItem.ItemId, bookItem.DisplayName, count, Player.stats.Get(bookItem.ItemId) != 0) is string bookNote)
+                    notes.Add(bookNote);
+                if (salable is SObject seedItem && SeedWontRipen(seedItem, Game1.getFarm(), out int grow, out int daysLeft))
+                    notes.Add($"{salable.DisplayName}在农场还需 {grow} 天成熟，本季剩 {daysLeft} 天。可留作下次当季播种，或在温室、姜岛种");
+                if (salable.QualifiedItemId == "(BC)165")
+                {
+                    int missing = AnimalBuildings().Count(h => !h.house.objects.Values.Any(o => o.QualifiedItemId == "(BC)165"));
+                    int inBag = Player.Items.Where(i => i?.QualifiedItemId == "(BC)165").Sum(i => i.Stack);
+                    if (count > Math.Max(0, missing - inBag))
+                        notes.Add($"当前有 {missing} 个动物建筑还没放自动采集器，购买前背包里有 {inBag} 台");
+                }
+                if (info.Price > 0 && KnownRecipeFor(salable) is { } recipe)
+                {
+                    string need = string.Join("、", recipe.recipeList.Select(kv => $"{Util.ObjectName(kv.Key)}×{kv.Value}"));
+                    notes.Add($"已会制作{recipe.DisplayName}，每份用 {need}"
+                        + (recipe.doesFarmerHaveIngredientsInInventory() ? "，背包材料够做一份" : ""));
                 }
             }
-            // 已读过的能力书（或一次买多本能力书）先拦下，避免花大钱重买；买来送人或交易传 force=true
-            if (salable is SObject bookItem
-                && CheckBuyBookBlock(bookItem.Category, bookItem.ItemId, bookItem.DisplayName, count, Player.stats.Get(bookItem.ItemId) != 0, force) is string bookBlock)
-            {
-                yield return ActionResult.Fail(bookBlock);
-                yield break;
-            }
-            // 种子：这个季节种不熟的先别买（真机春 19 日买了 36 个花椰菜种子，要长 12 天、只剩 9 天，2880g 白花）。
-            // 买来留着下个季节、或者种温室的，传 force=true
-            if (!force && salable is SObject seedItem && SeedWontRipen(seedItem, Game1.getFarm(), out int seedGrow, out int seedDaysLeft))
-            {
-                yield return ActionResult.Fail($"{salable.DisplayName} 要长 {seedGrow} 天才熟，这个季节只剩 {seedDaysLeft} 天，种在农场上换季那天会枯死，买了也白买。"
-                    + "挑熟得快的种子（防风草 4 天、青豆 10 天、土豆 6 天、郁金香 6 天），或者等下个季节再买；买来种温室、姜岛农场，或者留着下个季节种，就再调用一次并传 force=true");
-                yield break;
-            }
-            // 自动采集器每个鸡舍/畜棚放一台就够（玛妮那里 2.5 万一台）：先数一数哪些还没有，别重复买
-            if (salable.QualifiedItemId == "(BC)165")
-            {
-                var houses = AnimalBuildings();
-                var without = houses.Where(h => !h.house.objects.Values.Any(o => o.QualifiedItemId == "(BC)165")).ToList();
-                int inBag = Player.Items.Where(i => i?.QualifiedItemId == "(BC)165").Sum(i => i.Stack);
-                int need = without.Count - inBag;
-                if (need <= 0)
-                {
-                    var with = houses.Except(without).Select(h => $"{h.building.GetIndoorsName()}({h.building.tileX.Value},{h.building.tileY.Value})");
-                    yield return ActionResult.Fail(
-                        $"不用买：有动物的鸡舍/畜棚{(with.Any() ? $"（{string.Join("、", with)}）" : "")}都已经放了自动采集器"
-                        + (inBag > 0 ? $"，背包里还有 {inBag} 台没放（place_item 放进还缺的那间）" : "")
-                        + "。自动采集器每间一台就够，多买没用");
-                    yield break;
-                }
-                count = Math.Min(count, need);
-            }
-            // 会做而且背包里材料够：先自己做，别花钱买（箱子、稻草人、肥料之类常被白买）
-            string craftNote = null;
-            if (info.Price > 0 && KnownRecipeFor(salable) is { } recipe)
-            {
-                string need = string.Join("、", recipe.recipeList.Select(kv => $"{Util.ObjectName(kv.Key)} x{kv.Value}"));
-                if (!force && recipe.doesFarmerHaveIngredientsInInventory())
-                {
-                    yield return ActionResult.Fail($"先别买：你会做 {recipe.DisplayName}，背包里的材料够做（每个要 {need}），"
-                        + $"用 craft recipe={recipe.DisplayName} 自己做，能省 {info.Price}g 一个。材料要留着干别的、真要买就再调用一次并传 force=true");
-                    yield break;
-                }
-                craftNote = $"（提示：你会做{recipe.DisplayName}，每个要 {need}，以后材料够就用 craft 自己做，比买省钱）";
-            }
+            string advice = notes.Count == 0 ? "" : "\n购买提醒：" + string.Join("。", notes) + "。";
             string unit = ShopCurrencyUnit(shop.currency);
             string curName = ShopCurrencyName(shop.currency);
             int moneyBefore = ShopMenu.getPlayerCurrencyAmount(Player, shop.currency);
@@ -5614,7 +5599,7 @@ namespace BlindWhaleFarmer
                 {
                     Game1.createItemDebris(held, Player.getStandingPosition(), Player.FacingDirection);
                     shop.heldItem = null;
-                    yield return ActionResult.Success($"买了 {name}，但背包满了，掉在了地上");
+                    yield return ActionResult.Success($"买了 {name}，但背包满了，掉在了地上" + advice);
                     yield break;
                 }
                 shop.heldItem = null;
@@ -5623,7 +5608,7 @@ namespace BlindWhaleFarmer
             int moneyAfter = ShopMenu.getPlayerCurrencyAmount(Player, shop.currency);
             int spent = moneyBefore - moneyAfter;
             yield return spent > 0 || info.Price == 0
-                ? ActionResult.Success($"买了 {count} 个 {name}，花费 {spent}{unit}，剩余 {moneyAfter}{unit}{craftNote}")
+                ? ActionResult.Success($"买了 {count} 个 {name}，花费 {spent}{unit}，剩余 {moneyAfter}{unit}{advice}")
                 : ActionResult.Fail($"没买成 {name}（{curName}或交换物不够，或者不能购买）");
         }
 
@@ -6390,25 +6375,24 @@ namespace BlindWhaleFarmer
         private static bool HasFarmTotem() => Player.Items.Any(i => i?.QualifiedItemId == "(O)688");
 
         /// <summary>
-        /// 农场干活到 24:00 收工；远行按回家路程预留 20 分钟，路线未知时 22:00 收工。
-        /// 有农场图腾时仍在 22:00 起显示返程评估，最迟 24:00 使用图腾回家。
+        /// 根据当前时间和回程估算生成返家建议。路线未知时在 22:00 提醒。
         /// </summary>
         internal static string TimeToHeadHome()
         {
             int now = Game1.timeOfDay;
             if (Loc is Farm or FarmHouse)
-                return now >= 2400 ? $"已经 {Util.TimeString(now)} 了，农场收工，马上回家 sleep（凌晨 2:00 前必须上床）" : null;
+                return now >= 2400 ? $"已经 {Util.TimeString(now)}，建议收工回家睡觉（凌晨 2:00 前上床）" : null;
             bool totem = HasFarmTotem();
             var home = ResolveSleepHome();
             int? walk = EstimateMinutesToBed(home);
             string note = home.note == null ? "" : "。" + home.note;
             if (totem)
-                return now >= 2400 ? $"已经 {Util.TimeString(now)} 了，该回家睡觉：背包里有传送图腾：农场，马上 use_item 传送图腾：农场 回去（凌晨 2:00 前一定要 sleep）{note}" : null;
+                return now >= 2400 ? $"已经 {Util.TimeString(now)}，建议用背包里的农场传送图腾回家睡觉（凌晨 2:00 前上床）{note}" : null;
             if (walk == null)
-                return now >= 2200 ? $"已经 {Util.TimeString(now)} 了，这里算不出走回家要多久，先收工：马上 travel_to 回家（凌晨 2:00 前一定要 sleep）{note}" : null;
+                return now >= 2200 ? $"已经 {Util.TimeString(now)}，这里算不出回家的路程，建议先确认出口并准备返程（凌晨 2:00 前上床）{note}" : null;
             int arrive = FromMinutes(ToMinutes(now) + walk.Value + 20);
             return arrive >= 2400
-                ? $"已经 {Util.TimeString(now)} 了，从这里回家上床大约要 {walk} 分钟，加上 20 分钟余量已到 24:00。马上 travel_to 回家（凌晨 2:00 还没睡会晕倒、被扣钱）{note}"
+                ? $"已经 {Util.TimeString(now)}，从这里回家上床大约要 {walk} 分钟，加上 20 分钟余量已到 24:00，建议开始返程（凌晨 2:00 还没睡会晕倒、被扣钱）{note}"
                 : null;
         }
 

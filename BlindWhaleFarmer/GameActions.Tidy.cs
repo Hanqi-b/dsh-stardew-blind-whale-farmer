@@ -422,7 +422,7 @@ namespace BlindWhaleFarmer
             loot.Count > 0 && (Player.freeSpotsInInventory() <= 4 || loot.Count >= 6);
 
         /// <summary>
-        /// 回到农场（或在农舍里）时把战利品存进这里的箱子：返回说明，没存返回 null。
+        /// 回到农场（或在农舍里）时把战利品存进这里的箱子，并报告未放下的格子。
         /// 只在当前地点有箱子时做，不会为了收纳专门跑一趟。
         /// </summary>
         private IEnumerable<object> StoreLootHere(List<string> note)
@@ -437,6 +437,13 @@ namespace BlindWhaleFarmer
                 yield return s;
             if (stored.Count > 0)
                 note.Add($"🎒 回到农场顺手把战利品收进了箱子：{string.Join("；", stored)}（背包空位 {Player.freeSpotsInInventory()} 个）");
+            var remaining = loot.Where(item => Player.Items.Contains(item)).ToList();
+            if (remaining.Count > 0)
+            {
+                string items = string.Join("、", remaining.Take(6).Select(item => $"{item.DisplayName}×{item.Stack}"));
+                note.Add($"🎒 {remaining.Count} 格战利品没存进箱子，仍在背包：{items}{(remaining.Count > 6 ? "等" : "")}。"
+                    + "可用 storage_info 查箱子空位，再指定要存的物品");
+            }
         }
 
         /// <summary>这次动作里顺手收纳了什么（travel_to 回农场、sleep 前），由 Tools 接在结果后面。</summary>

@@ -269,11 +269,6 @@ namespace BlindWhaleFarmer
                     stop = "体力不够了，先 eat 吃东西回体力，或 travel_to 回家睡觉";
                     break;
                 }
-                if (TimeToHeadHome() is string late)
-                {
-                    stop = late;
-                    break;
-                }
                 // 能灌水的那层先把水壶灌满（后面的岩浆要浇）
                 if (refilledOn != vd)
                 {

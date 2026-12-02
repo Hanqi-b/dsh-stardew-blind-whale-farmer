@@ -61,14 +61,14 @@ partial class Program
         Check(summaryFull.Contains("跳过 1 台（走不到）") && summaryFull.Contains("背包满了") && summaryFull.Contains("还剩 4 台"),
             "collect_machines 背包满且有跳过时完整回报：" + summaryFull);
 
-        // ── 2. 书籍分类、商店标注、防重复买与防误读 ──
+        // ── 2. 书籍分类、商店标注、购买提醒与防误读 ──
         var fmtBookTag = tActions.GetMethod("FormatShopBookTag", Any);
-        var checkBuyBook = tActions.GetMethod("CheckBuyBookBlock", Any);
+        var buyBookAdvice = tActions.GetMethod("BuyBookAdvice", Any);
         var checkUseBook = tActions.GetMethod("CheckUseBookBlock", Any);
 
         string Tag(int cat, string id, bool read) => (string)fmtBookTag.Invoke(null, new object[] { cat, id, read });
-        string BuyBlk(int cat, string id, string name, int cnt, bool read, bool force) =>
-            (string)checkBuyBook.Invoke(null, new object[] { cat, id, name, cnt, read, force });
+        string BuyNote(int cat, string id, string name, int cnt, bool read) =>
+            (string)buyBookAdvice.Invoke(null, new object[] { cat, id, name, cnt, read });
         string UseBlk(int cat, string id, string name, bool read, bool force) =>
             (string)checkUseBook.Invoke(null, new object[] { cat, id, name, read, force });
 
@@ -78,20 +78,16 @@ partial class Program
         Check(Tag(SObject.skillBooksCategory, "SkillBook_0", false).Contains("可重复读"), "商店标注技能书可重复读");
         Check(Tag(SObject.skillBooksCategory, "PurpleBook", false).Contains("星之书") && Tag(SObject.skillBooksCategory, "PurpleBook", false).Contains("可重复读"), "商店标注星之书（skillBooksCategory）可重复读");
 
-        Check(BuyBlk(SObject.booksCategory, "Book_Trash", "小巷自助餐", 1, true, false) is string b1 && b1.Contains("force=true"),
-            "buy 拒绝重复购买已读能力书");
-        Check(BuyBlk(SObject.booksCategory, "Book_PriceCatalogue", "价格目录", 1, true, false) is string b2 && b2.Contains("没有任何效果"),
-            "buy 拒绝重复购买价格目录并说明无效果");
-        Check(BuyBlk(SObject.booksCategory, "Book_Trash", "小巷自助餐", 1, true, true) == null,
-            "buy 传 force=true 允许购买已读能力书");
-        Check(BuyBlk(SObject.booksCategory, "Book_Trash", "小巷自助餐", 1, false, false) == null,
-            "buy 允许购买 1 本未读能力书");
-        Check(BuyBlk(SObject.booksCategory, "Book_Trash", "小巷自助餐", 2, false, false) is string b3 && b3.Contains("force=true"),
-            "buy 拒绝一次购买多本能力书");
-        Check(BuyBlk(SObject.skillBooksCategory, "SkillBook_2", "伐木秘事", 3, true, false) == null,
-            "buy 不拦技能书重复购买");
-        Check(BuyBlk(SObject.booksCategory, "PurpleBook", "星之书", 2, false, false) == null,
-            "buy 不拦星之书重复购买");
+        Check(BuyNote(SObject.booksCategory, "Book_Trash", "小巷自助餐", 1, true) is string b1 && b1.Contains("已经读过"),
+            "buy 提醒已读能力书的重复阅读收益");
+        Check(BuyNote(SObject.booksCategory, "Book_PriceCatalogue", "价格目录", 1, true) is string b2 && b2.Contains("没有任何效果"),
+            "buy 提醒价格目录再读无效果");
+        Check(BuyNote(SObject.booksCategory, "Book_Trash", "小巷自助餐", 1, false) == null
+            && BuyNote(SObject.booksCategory, "Book_Trash", "小巷自助餐", 2, false) is string b3 && b3.Contains("少量经验"),
+            "buy 仅在购买多本未读能力书时提醒收益");
+        Check(BuyNote(SObject.skillBooksCategory, "SkillBook_2", "伐木秘事", 3, true) == null
+            && BuyNote(SObject.booksCategory, "PurpleBook", "星之书", 2, false) == null,
+            "buy 对可重复读的技能书、星之书不加重复阅读提醒");
 
         Check(UseBlk(SObject.booksCategory, "Book_Trash", "小巷自助餐", true, false) is string u1 && u1.Contains("force=true"),
             "use_item 拒绝误读已读能力书");

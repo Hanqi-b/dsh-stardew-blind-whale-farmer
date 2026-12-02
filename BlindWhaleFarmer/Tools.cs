@@ -256,10 +256,10 @@ namespace BlindWhaleFarmer
                 j => () => a.OpenShop(OptStr(j, "shop_id")),
                 P("shop_id", "string", "商店ID，可省略", false));
 
-            Add("buy", "在已打开的商店里购买。买鱼饵时按鱼竿、背包和箱子的存量，最多补足默认总量 30 个；要设鱼饵目标总量用 prepare_fishing。自己会做且材料够的东西、已读过的能力书会先拦下；真要买传 force=true。", 20,
+            Add("buy", "在已打开的商店里按指定数量购买，受现货、余额和游戏购买条件限制。结果会提示已有库存、能力书重复阅读、季末种植风险或可制作的替代品。按目标库存补鱼饵可用 prepare_fishing。", 20,
                 j => () => a.Buy(Str(j, "item"), OptInt(j, "count") ?? 1, OptBool(j, "force") ?? false),
                 P("item", "string", "商品名称或商店列表序号"), P("count", "integer", "数量", false),
-                P("force", "boolean", "强制购买（如会做也要买、或买已读能力书送人）", false));
+                P("force", "boolean", "已知购买风险时设为 true，略过策略提醒", false));
 
             Add("sell", "在已打开的商店里出售背包物品（立即得钱，价格和出货箱一样）。同名的东西不管分在几格（普通、银星、金星各一格）都会一起卖，便宜的品质先卖；"
                 + "写了品质（“沙丁鱼 金星”）或背包序号就只卖那一档或那一格。标了【留着】的格子不会跟着卖掉。", 20,

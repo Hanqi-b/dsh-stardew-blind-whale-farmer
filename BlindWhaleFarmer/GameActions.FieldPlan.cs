@@ -646,15 +646,11 @@ namespace BlindWhaleFarmer
         private static bool MatchingCrop(Crop crop, string seed) => crop != null && !crop.dead.Value && seed != null
             && (crop.netSeedIndex.Value == seed || crop.whichForageCrop.Value == seed);
 
-        private static string WorkLimit(GameLocation loc)
+        private static string FieldExecutionBlock(GameLocation loc)
         {
             if (!Context.IsWorldReady || Loc != loc)
                 return "地点发生变化";
-            if (Blocked(out string why))
-                return why;
-            if (Game1.isDarkOut(loc))
-                return "天黑了";
-            return Player.Stamina < 10 ? "体力不足 10" : null;
+            return Blocked(out string why) ? why : null;
         }
 
         private static SObject FieldMaterial(FieldPlan plan, FieldJob job)
@@ -769,9 +765,9 @@ namespace BlindWhaleFarmer
                 yield return tick;
             for (int hit = 0; hit < 12; hit++)
             {
-                if (WorkLimit(loc) is string limit)
+                if (FieldExecutionBlock(loc) is string block)
                 {
-                    result.Fail(limit);
+                    result.Fail(block);
                     yield break;
                 }
                 if (FieldDone(loc, plan, job))
@@ -937,7 +933,7 @@ namespace BlindWhaleFarmer
                     yield return ActionResult.Success($"开田 plan {plan.Id} 已完成，待办已划掉。" + DrawField(plan));
                     yield break;
                 }
-                string stop = WorkLimit(loc) ?? FieldConflict(loc, plan);
+                string stop = FieldExecutionBlock(loc) ?? FieldConflict(loc, plan);
                 // 没带设备时保留位置，继续做后面的播种；缺种子时原地暂停。
                 var batch = plan.Jobs.Where(j => j.Task is not ("crow" or "sprinkler") || FieldMaterial(plan, j) != null)
                     .Take(8).ToList();
@@ -952,7 +948,7 @@ namespace BlindWhaleFarmer
                         MainThread.Progress = $"plan {plan.Id}，{JobName(plan, j.Task)} ({j.Tile.X},{j.Tile.Y})，prepare_field mode=resume plan_id={plan.Id}";
                         if (FieldDone(loc, plan, j))
                             continue;
-                        stop = WorkLimit(loc);
+                        stop = FieldExecutionBlock(loc);
                         if (stop != null)
                             break;
                         if (j.Task is "crow" or "sprinkler" && FieldMaterial(plan, j) == null)

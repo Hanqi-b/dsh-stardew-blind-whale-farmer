@@ -55,20 +55,20 @@ namespace BlindWhaleFarmer
                 _ => ""
             };
 
-        /// <summary>买书拦截检查：已读能力书（或一次买多本能力书）默认拒绝，传 force=true 才放行；技能书和星之书不拦。</summary>
-        internal static string CheckBuyBookBlock(int category, string itemId, string displayName, int count, bool alreadyRead, bool force)
+        /// <summary>告知已读能力书或购买多本能力书的重复阅读收益。</summary>
+        internal static string BuyBookAdvice(int category, string itemId, string displayName, int count, bool alreadyRead)
         {
-            if (force || ClassifyBook(category, itemId) != BookKind.PowerBook)
+            if (ClassifyBook(category, itemId) != BookKind.PowerBook)
                 return null;
             if (alreadyRead)
             {
                 string detail = IsZeroEffectOnRereadPowerBook(itemId)
                     ? "再读没有任何效果（也不加经验）"
                     : "永久能力不会叠加，再读只给少量经验（100 点），花钱重买很不划算";
-                return $"先别买：《{displayName}》已经读过了，{detail}。如果是要买来送人或交易，请传 force=true";
+                return $"《{displayName}》已经读过，{detail}。额外本数可用于赠送或交易";
             }
             if (count > 1)
-                return $"先别买多本：《{displayName}》是能力书，读 1 本就永久生效，多买的读了只给少量经验。只买 1 本即可；真要多买（如送人）请传 force=true";
+                return $"《{displayName}》读 1 本就永久生效，之后再读只给少量经验";
             return null;
         }
 

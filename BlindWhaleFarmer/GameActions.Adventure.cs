@@ -1752,12 +1752,6 @@ namespace BlindWhaleFarmer
                          + "先腾位置：吃掉食物（eat），或者用 trash_item 扔掉最不值钱的东西，再走过去捡，然后继续 explore_mine。下一层之前不捡就丢了";
                     break;
                 }
-                if (TimeToHeadHome() is string late)
-                {
-                    stop = mineTrip != null ? MineRetreatMessage(late) : late;
-                    break;
-                }
-
                 int nowMin = Game1.timeOfDay / 100 * 60 + Game1.timeOfDay % 100;
                 if (mine.mineLevel != levelSeen)
                 {
