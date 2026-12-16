@@ -120,13 +120,15 @@ def prepare_journal(day, *, root=JOURNAL):
                overwrite=False, root=root)
 
 
-def prompt_for(day, *, root=JOURNAL):
+def prompt_for(day, *, root=JOURNAL, route_override=None):
     rules = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("---\n", 2)[2].strip()
     tasks, targets = route_for(day)
     goals = (root / f"{TITLES['goals']}.md").read_text(encoding="utf-8")
     regrets = (root / f"{TITLES['regrets']}.md").read_text(encoding="utf-8")
     if tasks and "\n- 待读取游戏状态并由 agent 确认目标。\n" in goals:
         goals = re.sub(r"(?m)^- 当日路线参考：[^\n]*\n?", "", goals)
+    if route_override is not None:
+        return f"{rules}\n\n{goals}\n{regrets}\n\n{route_override}".strip()
     today = f"\n\n## {day}攻略\n\n{tasks}" if tasks else ""
     return f"{rules}\n\n{goals}\n{regrets}{today}\n\n{targets}".strip()
 

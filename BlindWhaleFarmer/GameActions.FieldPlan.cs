@@ -27,6 +27,7 @@ namespace BlindWhaleFarmer
             public string Sprinkler { get; set; }
             public int CrowRadius { get; set; }
             public bool Raised { get; set; }
+            public bool ExplicitLayout { get; set; }
             public List<Point> Template { get; set; } = new();
             public List<Point> BoostedTemplate { get; set; } = new();
             public List<Point> BoostedSites { get; set; } = new();
@@ -53,6 +54,7 @@ namespace BlindWhaleFarmer
             public int NextId { get; set; } = 1;
             public List<FieldPlan> Plans { get; set; } = new();
             public List<FieldPlan> FinishedToday { get; set; } = new();
+            public Dictionary<string, List<Point>> PermanentWalkways { get; set; } = new();
         }
 
         internal static IEnumerable<Point> Neighbors(Point p) =>
@@ -242,7 +244,15 @@ namespace BlindWhaleFarmer
         {
             if (plan.Id != book.NextId)
                 throw new InvalidOperationException("计划编号已变化，请重新预览");
-            return new FieldBook { NextId = book.NextId + 1, Plans = book.Plans.Append(plan).ToList(), FinishedToday = book.FinishedToday.ToList() };
+            var walkways = new Dictionary<string, List<Point>>(book.PermanentWalkways);
+            if (plan.ExplicitLayout)
+                walkways[plan.Location] = walkways.GetValueOrDefault(plan.Location, new List<Point>())
+                    .Concat(plan.Paths).Distinct().ToList();
+            return new FieldBook
+            {
+                NextId = book.NextId + 1, Plans = book.Plans.Append(plan).ToList(),
+                FinishedToday = book.FinishedToday.ToList(), PermanentWalkways = walkways
+            };
         }
 
         internal static FieldBook FinishField(FieldBook book, int id) =>
@@ -250,7 +260,8 @@ namespace BlindWhaleFarmer
             {
                 NextId = book.NextId,
                 Plans = book.Plans.Where(p => p.Id != id).ToList(),
-                FinishedToday = book.FinishedToday.Concat(book.Plans.Where(p => p.Id == id)).ToList()
+                FinishedToday = book.FinishedToday.Concat(book.Plans.Where(p => p.Id == id)).ToList(),
+                PermanentWalkways = book.PermanentWalkways
             };
 
         internal FieldBook FieldTodos { get; set; }
@@ -435,6 +446,7 @@ namespace BlindWhaleFarmer
                 }).ToList() : new List<Rectangle>();
             var occupied = FieldTodos.Plans.Where(f => f.Location == loc.NameOrUniqueName).ToList();
             var reserved = occupied.SelectMany(f => f.Plants.Concat(f.Paths).Concat(f.Sprinklers).Concat(f.Crows)).ToHashSet();
+            reserved.UnionWith(FieldWalkways(loc));
             foreach (var p in AreaTiles(halo))
             {
                 if (!loc.isTileOnMap(p.X, p.Y) || Pathfinder.IsTouchWarp(loc, p.X, p.Y)
@@ -666,8 +678,10 @@ namespace BlindWhaleFarmer
             });
         }
 
-        private static string FieldConflict(GameLocation loc, FieldPlan plan)
+        private string FieldConflict(GameLocation loc, FieldPlan plan)
         {
+            if (plan.ExplicitLayout && ExplicitFieldConflict(loc, plan) is string layoutError)
+                return layoutError;
             // 每批和续跑都重算原地设备；曾借用的喷头/稻草人被搬走，或有人新放了重叠的设备，都暂停。
             var water = new HashSet<Point>();
             foreach (var pair in loc.objects.Pairs.Where(k => k.Value.IsSprinkler() && !plan.Sprinklers.Contains(k.Key.ToPoint())))
@@ -749,7 +763,9 @@ namespace BlindWhaleFarmer
             }
             var stands = Pathfinder.AdjacentStandTiles(loc, p).Where(t => !Pathfinder.IsTouchWarp(loc, t.X, t.Y)).ToList();
             // 放设备、种棚架时从永久可走的一侧操作，最后一颗种子也不会把自己关在田中间。
-            if (job.Task is "sprinkler" or "crow" || job.Task == "seed" && plan.Raised)
+            if (plan.ExplicitLayout)
+                stands.RemoveAll(t => !plan.Paths.Contains(t));
+            else if (job.Task is "sprinkler" or "crow" || job.Task == "seed" && plan.Raised)
                 stands.RemoveAll(t => !plan.Paths.Contains(t) && (plan.Raised || !plan.Plants.Contains(t)));
             var route = Pathfinder.FindPath(loc, Player.TilePoint, stands);
             if (route == null)
@@ -930,7 +946,7 @@ namespace BlindWhaleFarmer
                 ReconcileField(loc, plan);
                 if (!FieldTodos.Plans.Contains(plan))
                 {
-                    yield return ActionResult.Success($"开田 plan {plan.Id} 已完成，待办已划掉。" + DrawField(plan));
+                    yield return ActionResult.Success($"开田 plan {plan.Id} 已完成，待办已划掉。" + FieldCropProgress(loc, plan) + "\n" + DrawField(plan));
                     yield break;
                 }
                 string stop = FieldExecutionBlock(loc) ?? FieldConflict(loc, plan);
@@ -968,7 +984,8 @@ namespace BlindWhaleFarmer
                 {
                     if (Loc == loc && Context.IsWorldReady)
                         ReconcileField(loc, plan);
-                    yield return ActionResult.Fail($"本次做了 {completed} 项，停在{JobName(plan, at.Task)} ({at.Tile.X},{at.Tile.Y})：{stop}。" + Summary(plan));
+                    yield return ActionResult.Fail($"本次做了 {completed} 项，停在{JobName(plan, at.Task)} ({at.Tile.X},{at.Tile.Y})：{stop}。"
+                        + FieldCropProgress(loc, plan) + Summary(plan));
                     yield break;
                 }
                 yield return null;
@@ -984,7 +1001,8 @@ namespace BlindWhaleFarmer
             {
                 NextId = book.NextId,
                 Plans = book.Plans.Concat(book.FinishedToday.Where(p => p.WorkDay == today))
-                    .Select(p => p.WorkDay == today ? p.WithJobs(p.BeforeWork) : p).ToList()
+                    .Select(p => p.WorkDay == today ? p.WithJobs(p.BeforeWork) : p).ToList(),
+                PermanentWalkways = book.PermanentWalkways
             };
         }
 
@@ -999,7 +1017,7 @@ namespace BlindWhaleFarmer
         }
 
         public IEnumerable<object> PrepareField(string mode, int? id, Point? near, int? x1, int? y1, int? x2, int? y2,
-            int? count, string seedSpec, string sprinkler, bool scarecrow, string path)
+            int? count, string seedSpec, string sprinkler, bool scarecrow, string path, string layout = null)
         {
             var loc = Loc;
             if (FieldTodos == null)
@@ -1009,6 +1027,11 @@ namespace BlindWhaleFarmer
             }
             if (mode == "resume")
             {
+                if (layout != null)
+                {
+                    yield return ActionResult.Fail("续跑只需 plan_id，按已保存的布局施工。");
+                    yield break;
+                }
                 var saved = FieldTodos.Plans.FirstOrDefault(p => p.Id == id);
                 if (saved == null || saved.Location != loc.NameOrUniqueName)
                 {
@@ -1026,6 +1049,12 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             int target = count ?? (x1.HasValue ? 80 : 20);
+            if (layout != null && (near.HasValue || x1 == null || y1 == null || x2.HasValue || y2.HasValue
+                || count.HasValue || seedSpec == null || !loc.isTileOnMap(x1.Value, y1.Value)))
+            {
+                yield return ActionResult.Fail("显式 layout 需要图左上角 x1、y1 和 seed；种植数由 + 格决定。");
+                yield break;
+            }
             string seed = seedSpec == null ? null : ResolveFieldSeed(seedSpec);
             bool raised = false;
             if (seedSpec != null)
@@ -1038,7 +1067,7 @@ namespace BlindWhaleFarmer
                 raised = data.IsRaised;
             }
             string sizing = "";
-            if (sprinkler == "none")
+            if (sprinkler == "none" && layout == null)
             {
                 var can = Player.Items.OfType<WateringCan>().OrderByDescending(w => w.WaterLeft).FirstOrDefault();
                 var reserved = FieldReserved();
@@ -1055,23 +1084,34 @@ namespace BlindWhaleFarmer
             }
 
             string key = $"{loc.NameOrUniqueName}|{near}|{x1},{y1},{x2},{y2}|{count}|{seed}|{sprinkler}|{scarecrow}|{path}";
+            if (layout != null)
+            {
+                layout = layout.Replace("\r\n", "\n").Trim('\n');
+                key += "|" + layout;
+            }
             if (mode == "execute" && FieldTodos.Plans.FirstOrDefault(f => f.RequestKey == key) is FieldPlan ongoing)
             {
                 yield return ActionResult.Fail("已有同一请求的待办。" + Summary(ongoing));
                 yield break;
             }
             FieldPlan plan = mode == "execute" && previewFieldKey == key ? previewField : null;
-            if (plan != null && sprinkler == "none" && plan.Plants.Count > target)
+            if (plan != null && layout == null && sprinkler == "none" && plan.Plants.Count > target)
             {
                 yield return ActionResult.Fail("水壶或种子预算已变，原图超出手浇上限；请重新 preview");
                 yield break;
             }
             if (plan == null)
             {
-                var region = FieldRegion(loc, x1, y1, x2, y2, near, target, out string error);
-                if (region is Rectangle box)
-                    plan = SurveyField(loc, box, target, seed, sprinkler, scarecrow, raised || path == "rows", raised,
-                        near == null && x1 == null, out error);
+                string error;
+                if (layout != null)
+                    plan = SurveyExplicitField(loc, new Point(x1.Value, y1.Value), layout, seed, sprinkler, scarecrow, raised, out error);
+                else
+                {
+                    var region = FieldRegion(loc, x1, y1, x2, y2, near, target, out error);
+                    if (region is Rectangle box)
+                        plan = SurveyField(loc, box, target, seed, sprinkler, scarecrow, raised || path == "rows", raised,
+                            near == null && x1 == null, out error);
+                }
                 if (plan == null)
                 {
                     yield return ActionResult.Fail(error ?? "找不到可用区域；请用 near 或矩形指定");

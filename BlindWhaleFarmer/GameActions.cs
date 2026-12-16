@@ -3398,8 +3398,9 @@ namespace BlindWhaleFarmer
             string placementId = SoilPlacementId(seed);
             var loc = Loc;
             int MaterialsLeft() => Player.Items.Where(it => it != null && it.QualifiedItemId == seedQid).Sum(it => it.Stack);
-            bool InRect(Vector2 v) => !x1.HasValue || (v.X >= Math.Min(x1.Value, x2 ?? x1.Value) && v.X <= Math.Max(x1.Value, x2 ?? x1.Value)
-                                                       && v.Y >= Math.Min(y1 ?? 0, y2 ?? y1 ?? 0) && v.Y <= Math.Max(y1 ?? 0, y2 ?? y1 ?? 0));
+            var reservedWalkways = isSeed ? FieldWalkways(loc).ToHashSet() : new HashSet<Point>();
+            bool InRect(Vector2 v) => !reservedWalkways.Contains(v.ToPoint()) && (!x1.HasValue || (v.X >= Math.Min(x1.Value, x2 ?? x1.Value) && v.X <= Math.Max(x1.Value, x2 ?? x1.Value)
+                                                       && v.Y >= Math.Min(y1 ?? 0, y2 ?? y1 ?? 0) && v.Y <= Math.Max(y1 ?? 0, y2 ?? y1 ?? 0)));
             var tiles = FindPlantableTiles(loc, placementId, fertilizing, InRect, out string rejection);
             int deadInScope = loc.terrainFeatures.Pairs.Count(p => InRect(p.Key) && p.Value is HoeDirt hd && hd.crop != null && hd.crop.dead.Value);
             if (tiles.Count == 0)

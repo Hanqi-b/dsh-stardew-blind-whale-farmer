@@ -8,9 +8,12 @@ from unittest.mock import patch
 
 from campaign import PlanningTimeout, review_day, run_campaign
 from commander_observation import day_receipts, receipt_topics, serve
+from daily_journal import shift
+from strawberry_ale_route import DAYS, END, MODE, SPRING_REVIEW, START, fallback_plan, route_prompt
 
 
 DAY, TOMORROW = "第1年春8日", "第1年春9日"
+SUMMER_DAWN = "第1年夏1日"
 
 
 def plan(day=DAY):
@@ -19,6 +22,104 @@ def plan(day=DAY):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_strawberry_ale_timeouts_resume_into_the_same_route_and_stop_at_fall_dawn(self):
+        current = {"day": START, "hour": "06:00", "cash": 500, "inventory": [], "capacity": 12, "free_slots": 12}
+        assignments = {}
+
+        def model(prompt, **options):
+            self.assertIn("草莓", prompt)
+            if options.get("review"):
+                return {"review": "已核对。"}
+            self.assertEqual(options["timeout"], 80 if options.get("draft") else 90)
+            raise PlanningTimeout("方案超时")
+
+        def play(assignment, path, resume, *, mode, **kwargs):
+            self.assertEqual(mode, MODE)
+            self.assertNotIn(assignment["date"], assignments)
+            assignments[assignment["date"]] = " ".join(item["goal"] for item in assignment["objectives"])
+            current["day"] = shift(current["day"], 1)
+            if len(assignments) == 1:
+                raise KeyboardInterrupt()
+
+        def saved(day):
+            self.assertEqual((current["day"], current["hour"]), (day, "06:00"))
+
+        def keg_snapshot(day):
+            saved(day)
+            return {"placed": 0, "ready": 0}
+
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as log:
+            root = Path(folder)
+            with self.assertRaises(KeyboardInterrupt):
+                run_campaign(root, current.copy, model, play, saved, days=DAYS, mode=MODE, keg_snapshot=keg_snapshot,
+                             pause_at=SUMMER_DAWN)
+            self.assertEqual(json.loads((root / "行程.json").read_text())["mode"], MODE)
+            paused = run_campaign(root, current.copy, model, play, saved, keg_snapshot=keg_snapshot)
+            self.assertEqual((paused["paused_at"], paused["remaining"], paused["pending"]), (SUMMER_DAWN, 28, False))
+            self.assertEqual(len(assignments), 28)
+            self.assertNotIn(SUMMER_DAWN, assignments)
+            result = run_campaign(root, current.copy, model, play, saved, keg_snapshot=keg_snapshot)
+        self.assertEqual((result["day"], result["remaining"], result["status"]), (END, 0, "day_limit"))
+        self.assertNotIn("paused_at", result)
+        self.assertEqual(len(assignments), DAYS)
+        self.assertEqual(len(result["keg_checkpoints"]), DAYS + 1)
+        self.assertNotIn(END, assignments)
+        self.assertIn("草莓", assignments["第1年春13日"])
+        self.assertIn("下午转回钓鱼", assignments["第1年春5日"])
+        self.assertIn("春21日前材料够几台就制挂几台", assignments["第1年春20日"])
+        self.assertIn("冲刺400株啤酒花", assignments[SUMMER_DAWN])
+        self.assertIn("PLAN_FALLBACK", log.getvalue())
+
+    def test_spring_opening_priorities_and_full_festival_budget(self):
+        for number in (3, 8, 9, 10, 11, 12, 13):
+            day = f"第1年春{number}日"
+            objectives = fallback_plan(day, {"cash": 20000})["days"][0]["objectives"]
+            if number == 3:
+                self.assertIn("玻璃纤维竿", route_prompt(day))
+                self.assertIn("玻璃纤维竿", objectives[0]["goal"])
+                self.assertEqual(objectives[0]["budget"], 2000)
+            elif number <= 12:
+                self.assertIn("白天主要时间留给钓鱼", route_prompt(day))
+                self.assertIn("白天主要时间留给钓鱼", objectives[0]["goal"])
+                self.assertTrue(objectives[0]["required"])
+                self.assertIn("200 格", objectives[1]["goal"])
+            else:
+                self.assertEqual(objectives[1]["budget"], 20000)
+                self.assertIn("200颗", objectives[1]["goal"])
+
+    def test_festival_pause_writes_audit_and_leaves_spring14_unplayed(self):
+        current = {"day": SPRING_REVIEW, "hour": "06:00"}
+        audit = {"bought": 200, "planted": 160, "unplanted": 40}
+
+        def saved(day):
+            self.assertEqual(day, SPRING_REVIEW)
+
+        def unexpected(*args, **kwargs):
+            self.fail("Paused campaign attempted to plan or play Spring 14")
+
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()):
+            root = Path(folder)
+            state = {"id": "test", "day": SPRING_REVIEW, "remaining": DAYS - 13, "pending": False,
+                     "milestone": None, "days": [], "history": [{}] * 13, "status": "running",
+                     "mode": MODE, "start_day": START, "pause_at": SPRING_REVIEW}
+            (root / "行程.json").write_text(json.dumps(state), encoding="utf-8")
+            with patch("strawberry_ale_metrics.strawberry_festival_planting", return_value=audit):
+                result = run_campaign(root, current.copy, unexpected, unexpected, saved, save_slot="Farm_1")
+            report = root / "行程回执" / "test" / "草莓采购与播种.json"
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8")), audit)
+            self.assertEqual(result["spring13_planting"], audit)
+            self.assertEqual(result["paused_at"], SPRING_REVIEW)
+
+    def test_summer_hops_fallback_budgets_400_seeds_and_keeps_money_for_other_work(self):
+        for cash, seed_budget in ((69015, 24000), (1000, 960), (0, 0)):
+            with self.subTest(cash=cash):
+                objectives = fallback_plan(SUMMER_DAWN, {"cash": cash})["days"][0]["objectives"]
+                self.assertEqual(objectives[0]["budget"], seed_budget)
+                self.assertEqual(sum(item["budget"] for item in objectives), cash)
+        self.assertIn("冲刺400株啤酒花", route_prompt(SUMMER_DAWN))
+        self.assertIn("补买铜铁矿", route_prompt(SUMMER_DAWN))
+        self.assertIn("优先吃金星啤酒花", route_prompt("第1年夏12日"))
+
     def test_absent_topics_and_draft_acceptance(self):
         calls, state = [], {}
 

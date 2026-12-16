@@ -4,7 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
+import shutil
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
@@ -12,6 +13,10 @@ from agent_prompts import plan_prompt, planning_goals
 from commander_observation import REVIEW_TOPICS, compact_receipt, receipt_topics
 from daily_journal import parse_day, read_handoff, read_receipts, receipt_accounting, receipt_clearing, shift
 from season_progress import completed_harvest_goals, completed_season_goals
+from strawberry_ale_route import (
+    DAYS as STRAWBERRY_DAYS, MODE as STRAWBERRY_ALE, START as STRAWBERRY_START,
+    SPRING_REVIEW, SUMMER_HOPS_TARGET, fallback_plan,
+)
 
 
 TIME = r"(?:0[6-9]|1\d|2[0-5]):[0-5]\d"
@@ -122,7 +127,7 @@ def review_documents(handoff):
 
 
 def review_day(model, handoff, day, tomorrow, current, draft, milestone, remaining, *,
-               receipt_path=None, state=None, checkpoint=None):
+               receipt_path=None, state=None, checkpoint=None, mode=None):
     state = state if state is not None else {}
     checkpoint = checkpoint or (lambda: None)
     if "sections" not in state:
@@ -178,6 +183,10 @@ def review_day(model, handoff, day, tomorrow, current, draft, milestone, remaini
             accounting = receipt_accounting(receipt_path, day)
             totals = [line for line in accounting.splitlines() if "合计：" in line or "未分笔余额" in line or line.startswith("记录范围：")]
             prompt += "\n已有自动账目（明细截取，合计为已确认部分）：\n" + accounting[:1200] + "\n" + "\n".join(totals)
+        if mode == STRAWBERRY_ALE and key in {"agriculture", "economy"}:
+            prompt += "\n本轮是草莓→淡啤酒模式。按证据核对播种、收成、小桶投料与收酒、已到账金币，缺数据就注明。"
+            if parse_day(day)[1] == 0:
+                prompt += "农务或经营涉及树脂和造桶时，分别核对橡树及幼苗保护、当天实际挂设数、木材与铜铁库存或缺口。"
         prompt += (f"\n仅缺关键事实时，最多两次只读查询：read_day_receipts 必须 day={day} 并指定上述 tool、limit=2。"
                    "不遍历整天；只有全局事实才查 read_saved_state 的具体路径。证据仍不足就直说。")
         if key == "agriculture":
@@ -191,11 +200,11 @@ def review_day(model, handoff, day, tomorrow, current, draft, milestone, remaini
             if remaining > 1:
                 if draft:
                     prompt += ("\n顺带选择明日提案。按存档后确认的路线和季度目标核对草案。\n"
-                               + planning_goals(tomorrow, current)
+                               + planning_goals(tomorrow, current, mode=mode)
                                + "\n草案仍适用返回 use_draft:true；需要调整才返回完整 days。草案："
                                + json.dumps(draft["days"], ensure_ascii=False))
                 else:
-                    prompt += "\n如有余量可顺带提议明日任务；不必为规划重新查整天。\n" + plan_prompt(tomorrow, current, milestone)
+                    prompt += "\n如有余量可顺带提议明日任务；不必为规划重新查整天。\n" + plan_prompt(tomorrow, current, milestone, mode=mode)
                 if draft:
                     prompt += f"\n新提案只含 {tomorrow} 的 1–3 项，字段 date,objectives(goal,by,budget,fallback,required)，可附 reply。"
         prompt += '\n只输出 JSON，例如 {"review":"实际结果、证据与不确定事项"}。'
@@ -233,12 +242,15 @@ def review_day(model, handoff, day, tomorrow, current, draft, milestone, remaini
     return "\n".join(parts), state.get("next_plan"), state.get("milestone_met", False)
 
 
-def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, days=None, milestone=None, save_slot=""):
+def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, days=None, milestone=None, save_slot="",
+                 mode=None, keg_snapshot=None, pause_at=None):
     path = root / "行程.json"
     current = read_state()
     if days is not None:
         if current["hour"] != "06:00":
             raise SystemExit("新行程必须从 06:00 开始；如果在续跑已有行程，使用 --resume。")
+        if mode == STRAWBERRY_ALE and (current["day"] != STRAWBERRY_START or days != STRAWBERRY_DAYS or milestone):
+            raise SystemExit("草莓→淡啤酒模式从第一年春 1 日开始，共 56 天，于秋 1 日 06:00 存档结束。")
         if path.exists():
             prior = json.loads(path.read_text(encoding="utf-8"))
             archive = root / "行程回执" / prior["id"]
@@ -246,18 +258,50 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
             write_progress(archive / path.name, prior)
         progress = {"id": uuid4().hex, "day": current["day"], "remaining": days, "pending": False,
                     "milestone": milestone, "days": [], "history": [], "status": "running"}
-        write_progress(path, progress)
+        if mode:
+            progress.update(mode=mode, start_day=current["day"], starting_cash=current["cash"])
     else:
         if not path.exists():
             raise SystemExit("没有可续跑的行程。")
         progress = json.loads(path.read_text(encoding="utf-8"))
+        if mode is not None and progress.get("mode") != mode:
+            raise SystemExit("当前玩法模式与行程存档不一致。")
+        mode = progress.get("mode")
+
+    if mode == STRAWBERRY_ALE:
+        elapsed = len(progress["history"])
+        if (progress.get("start_day") != STRAWBERRY_START or elapsed + progress["remaining"] != STRAWBERRY_DAYS
+                or progress["day"] != shift(STRAWBERRY_START, elapsed) or progress["milestone"]):
+            raise SystemExit("草莓→淡啤酒行程的存档日期或剩余天数异常。")
+
+    if pause_at is not None:
+        last_day = shift(progress["day"], progress["remaining"])
+        if not parse_day(progress["day"]) < parse_day(pause_at) < parse_day(last_day):
+            raise SystemExit("暂停日期须在当前游戏日之后、行程终点之前。")
+        progress["pause_at"] = pause_at
+    was_paused = progress.pop("paused_at", None)
+    if days is not None or pause_at is not None or was_paused:
+        write_progress(path, progress)
 
     receipts_dir = root / "行程回执" / progress["id"]
     receipts_dir.mkdir(parents=True, exist_ok=True)
     messages_path = receipts_dir / "通信.jsonl"
     model = partial(plan_with_model, receipts_dir=receipts_dir)
 
+    def record_keg_checkpoint(day):
+        if mode != STRAWBERRY_ALE or keg_snapshot is None:
+            return
+        checkpoints = progress.setdefault("keg_checkpoints", {})
+        if day not in checkpoints:
+            try:
+                checkpoints[day] = keg_snapshot(day)
+                write_progress(path, progress)
+            except (OSError, ValueError) as error:
+                print(f"KEG_CHECKPOINT_UNAVAILABLE {day} {error}", flush=True)
+
     def with_season_progress(state):
+        if mode == STRAWBERRY_ALE:
+            return state
         completed = set(state.get("completed_season_goals", ()))
         try:
             completed.update(completed_harvest_goals(receipts_dir))
@@ -268,6 +312,8 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
         return {**state, "completed_season_goals": sorted(completed)}
 
     current = with_season_progress(current)
+    if current["hour"] == "06:00":
+        record_keg_checkpoint(current["day"])
 
     def messages_from(day):
         return [msg for msg in read_records(messages_path) if msg["from"] == "执行 agent" and msg["day"] == day]
@@ -289,6 +335,38 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
             check_saved(tomorrow)
         elif current["day"] != day or (not progress["pending"] and current["hour"] != "06:00"):
             raise SystemExit(f"行程预期 {day}，游戏实际为 {current['day']} {current['hour']}，暂停续跑。")
+        if progress.get("pause_at") == day and not progress["pending"]:
+            check_saved(day)
+            if mode == STRAWBERRY_ALE and day == SPRING_REVIEW and save_slot:
+                from strawberry_ale_metrics import strawberry_festival_planting
+
+                save = Path.home() / ".config/StardewValley/Saves" / save_slot / save_slot
+                try:
+                    planting = strawberry_festival_planting(save, receipts_dir)
+                except (OSError, ValueError) as error:
+                    planting = {"day": day, "hour": "06:00", "error": str(error)}
+                progress["spring13_planting"] = planting
+                write_progress(receipts_dir / "草莓采购与播种.json", planting)
+                print("SPRING13_PLANTING " + json.dumps(planting, ensure_ascii=False), flush=True)
+            progress["paused_at"] = progress.pop("pause_at")
+            write_progress(path, progress)
+            print(f"CAMPAIGN_PAUSED {save_slot} {day} 06:00 remaining={progress['remaining']}", flush=True)
+            return progress
+        strict_summer_opening = mode == STRAWBERRY_ALE and progress.get("require_all_summer1_hops") and day == "第1年夏1日"
+        if strict_summer_opening:
+            if not save_slot:
+                raise RuntimeError("首日播种验收缺少独立存档槽。")
+            save_folder = Path.home() / ".config/StardewValley/Saves" / save_slot
+            opening_backup = receipts_dir / "夏1日开工前"
+            if not progress["pending"] and not opening_backup.exists():
+                check_saved(day)
+                with TemporaryDirectory(dir=receipts_dir) as staging:
+                    stage = Path(staging) / "checkpoint"
+                    stage.mkdir()
+                    shutil.copytree(save_folder, stage / save_slot)
+                    write_progress(stage / path.name, progress)
+                    stage.rename(opening_backup)
+        plan_tomorrow = progress["remaining"] > 1 and tomorrow != progress.get("pause_at")
 
         progress["days"] = progress["days"][:1]
         if not progress["pending"] and any("check" in task for card in progress["days"] for task in card["objectives"]):
@@ -304,14 +382,21 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
                 prompt += "\n上一次验收 " + previous["review"]
             elif previous_day and not previous.get("review"):
                 prompt += '\n可在当日提案旁用 review 写上一日的验收结论。'
-            prompt += "\n\n" + plan_prompt(day, current, milestone)
+            prompt += "\n\n" + plan_prompt(day, current, milestone, mode=mode)
             error = ""
             for _ in range(2):
                 print(f"PLAN_REQUEST {day} effort=high", flush=True)
                 try:
-                    plan = validate_plan(model(prompt + error, short_plan=True), day)
+                    timing = {"timeout": 90} if mode == STRAWBERRY_ALE else {}
+                    plan = validate_plan(model(prompt + error, short_plan=True, **timing), day)
                     break
-                except (ValueError, PlanningTimeout) as exc:
+                except (OSError, ValueError, RuntimeError) as exc:
+                    if mode == STRAWBERRY_ALE:
+                        print(f"PLAN_FALLBACK {day} mode={mode} reason={exc}", flush=True)
+                        plan = validate_plan(fallback_plan(day, current), day)
+                        break
+                    if not isinstance(exc, (ValueError, PlanningTimeout)):
+                        raise
                     error = f"\n上次未取得有效提案（{exc}）。请只返回当天的提案 JSON。"
                     print(f"PLAN_RETRY {exc}", flush=True)
             else:
@@ -334,15 +419,17 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
             resume = progress["pending"]
             progress["pending"] = True
             write_progress(path, progress)
-            if progress["remaining"] > 1:
+            if plan_tomorrow:
                 draft_prompt = handoff_prompt(root, previous_day, previous.get("objectives", []), messages_from(previous_day))
-                draft_prompt += "\n\n" + plan_prompt(tomorrow, current, milestone, draft=True)
+                draft_prompt += "\n\n" + plan_prompt(tomorrow, current, milestone, draft=True, mode=mode)
                 draft_prompt += "\n今天安排 " + "；".join(item["goal"] for item in assignment["objectives"])
                 pool = ThreadPoolExecutor(max_workers=1)
-                preview = pool.submit(model, draft_prompt, short_plan=True, draft=True)
+                timing = {"timeout": 80} if mode == STRAWBERRY_ALE else {}
+                preview = pool.submit(model, draft_prompt, short_plan=True, draft=True, **timing)
                 print(f"PLAN_DRAFT_REQUEST {tomorrow}", flush=True)
             try:
-                play_day(assignment, receipt_path, resume, messages_path=messages_path, peer_note=progress.get("reply", ""))
+                options = {"mode": mode} if mode else {}
+                play_day(assignment, receipt_path, resume, messages_path=messages_path, peer_note=progress.get("reply", ""), **options)
             finally:
                 if pool:
                     pool.shutdown(wait=False, cancel_futures=True)
@@ -350,6 +437,19 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
             current = with_season_progress(read_state())
         if (current["day"], current["hour"]) != (tomorrow, "06:00"):
             raise RuntimeError("验收时的游戏日期与已确认的存档不符")
+        record_keg_checkpoint(tomorrow)
+        if strict_summer_opening:
+            from strawberry_ale_metrics import summer_first_day_planting
+
+            planting = summer_first_day_planting(save_folder / save_slot, receipt_path)
+            planting.update(target=SUMMER_HOPS_TARGET,
+                            target_met=planting["watered_first_day"] >= SUMMER_HOPS_TARGET)
+            progress["summer1_planting"] = planting
+            print("SUMMER1_PLANTING " + json.dumps(planting, ensure_ascii=False), flush=True)
+            if not planting["passed"]:
+                progress["pause_at"] = tomorrow
+                plan_tomorrow = False
+            write_progress(path, progress)
 
         draft = None
         if preview and preview.done():
@@ -361,9 +461,13 @@ def run_campaign(root, read_state, plan_with_model, play_day, check_saved, *, da
         review_state = progress.setdefault("review_pending", {})
         if review_state and review_state.get("date") != day:
             raise RuntimeError("已保存的分段验收日期与行程不符，暂停续跑")
-        review, next_plan, met = review_day(model, handoff, day, tomorrow, current, draft, milestone, progress["remaining"],
+        review_remaining = progress["remaining"] if plan_tomorrow else 1
+        review, next_plan, met = review_day(model, handoff, day, tomorrow, current, draft, milestone, review_remaining,
                                           receipt_path=receipt_path, state=review_state,
-                                          checkpoint=lambda: write_progress(path, progress))
+                                          checkpoint=lambda: write_progress(path, progress), mode=mode)
+        if mode == STRAWBERRY_ALE and plan_tomorrow and next_plan is None and draft is None:
+            print(f"PLAN_FALLBACK {tomorrow} mode={mode} reason=无可用草案或交接提案", flush=True)
+            next_plan = validate_plan(fallback_plan(tomorrow, current), tomorrow)
         progress["history"].append({"date": day, "objectives": assignment["objectives"], "review": review,
                                     "review_sections": review_state["sections"]})
         progress["days"] = []

@@ -3,19 +3,22 @@
 import json
 
 from daily_journal import JOURNAL, SKILL, prompt_for, route_for
+from strawberry_ale_route import MODE as STRAWBERRY_ALE, route_prompt
 
 
 EXECUTOR_TASK = """请用游戏 MCP 工具自主玩完当前这个游戏日，按 skill 完成开局检查并用 play_for 设置 days=1、minutes=0。
 重要决策前按实时状态和工具回执判断。两次相同操作无进展就换办法或目标。工具提示仍在执行时，先确认动作结束。
 动作成功、失败或异常后有明确的一步时，用 act_with_follow_up 一并提交。only_after 检查游戏时刻，wait_until=true 才会推进游戏时钟等待。
-向观众解释决策时，用一句短中文说接下来做什么和原因。次日存档后按 skill 写交接。"""
+向观众解释决策时，用一句短中文说接下来做什么和原因。上床后只处理夜间结算和职业选择等界面，确认次日 06:00 后写交接并结束会话。"""
 
 
 def skill_section(skill, heading):
     return skill.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0].strip()
 
 
-def planning_goals(date, current, *, skill=None):
+def planning_goals(date, current, *, skill=None, mode=None):
+    if mode == STRAWBERRY_ALE:
+        return route_prompt(date)
     if skill is None:
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     tasks, season = route_for(date, completed_goals=current.get("completed_season_goals", ()), include_rules=False)
@@ -26,7 +29,7 @@ def planning_goals(date, current, *, skill=None):
     return "\n".join(lines)
 
 
-def plan_prompt(date, current, milestone, *, draft=False):
+def plan_prompt(date, current, milestone, *, draft=False, mode=None):
     skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     inventory = "、".join(entry.split(" [", 1)[0] for entry in current["inventory"])[:85]
     slots = (f"背包空位 {current['free_slots']} 格（总容量 {current['capacity']} 格）"
@@ -39,7 +42,7 @@ def plan_prompt(date, current, milestone, *, draft=False):
         ("你是指挥 agent，只准备次日草案。所列状态和已确认的季度进度来自今天早晨。给可能变化的事项写可执行备选。"
          if draft else "你是指挥 agent，只提议当前游戏日的 1–3 项任务给执行 agent。"),
         f"date 照抄 {date}。",
-        planning_goals(date, current, skill=skill),
+        planning_goals(date, current, skill=skill, mode=mode),
     ]
     if milestone:
         lines.append(f"里程碑「{milestone}」。可达时排在今日优先事项。")
@@ -56,8 +59,9 @@ def plan_prompt(date, current, milestone, *, draft=False):
     return "\n".join(lines)
 
 
-def execution_prompt(day, *, journal=JOURNAL, assignment=None, peer_note="", run_request="", resume=False):
-    parts = [EXECUTOR_TASK, prompt_for(day, root=journal)]
+def execution_prompt(day, *, journal=JOURNAL, assignment=None, peer_note="", run_request="", resume=False, mode=None):
+    route_override = route_prompt(day) if mode == STRAWBERRY_ALE else None
+    parts = [EXECUTOR_TASK, prompt_for(day, root=journal, route_override=route_override)]
     if resume:
         parts.insert(0, "上次提前结束了。先读取当前状态，继续同一个游戏日，到次日存档才结束。")
     if run_request:

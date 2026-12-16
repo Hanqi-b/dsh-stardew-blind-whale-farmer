@@ -1,0 +1,9 @@
+{
+  "Name": "Stardew Live Save Creator",
+  "Author": "Stardew Live",
+  "Version": "1.0.0",
+  "Description": "Creates a requested solo save through the game's own character creation flow.",
+  "UniqueID": "StardewLive.SaveCreator",
+  "EntryDll": "SaveCreator.dll",
+  "MinimumApiVersion": "4.5.2"
+}

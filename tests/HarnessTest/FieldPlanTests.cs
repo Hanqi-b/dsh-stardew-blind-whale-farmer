@@ -11,7 +11,7 @@ partial class Program
     static void TestPrepareField(Type actions, JsonArray schema)
     {
         var fn = schema.Single(s => (string)s["function"]["name"] == "prepare_field")["function"];
-        Check(new[] { "mode", "plan_id", "near", "count", "x1", "y1", "x2", "y2", "seed", "sprinkler", "scarecrow", "path" }
+        Check(new[] { "mode", "plan_id", "near", "count", "x1", "y1", "x2", "y2", "seed", "sprinkler", "scarecrow", "path", "layout" }
             .All(k => fn["parameters"]["properties"][k] != null), "整田工具声明区域、设备、留路和续跑参数");
 
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
@@ -112,6 +112,22 @@ partial class Program
 
         var bookType = actions.GetNestedType("FieldBook", BindingFlags.NonPublic);
         var jobType = actions.GetNestedType("FieldJob", BindingFlags.NonPublic);
+        object Explicit(string grid, Point origin = default) => Call("ParseExplicitField", origin, grid, 80, 65, null);
+        var explicitPlan = Explicit("E====\n=++++\n=====", new Point(10, 20));
+        Check(explicitPlan != null && Tiles(explicitPlan, "Plants").SequenceEqual(
+            Enumerable.Range(11, 4).Select(x => new Point(x, 21))) && Tiles(explicitPlan, "Paths").Contains(new Point(10, 20)),
+            "显式开田坐标按原点偏移，只种指定格");
+        Check(Explicit("E====\n.++++\n=====") == null && Explicit("E=\n+.\n+.") == null
+            && Explicit("E=\n=+") != null && Explicit("E=\n++", new Point(79, 0)) == null,
+            "显式开田拒绝断开的走道、无相邻站位的棚架和越界网格");
+        explicitPlan.GetType().GetProperty("Id").SetValue(explicitPlan, 1);
+        explicitPlan.GetType().GetProperty("Location").SetValue(explicitPlan, "Farm");
+        var explicitBook = Call("RegisterField", Activator.CreateInstance(bookType), explicitPlan);
+        var finishedExplicit = Call("RestoredFields", Call("FinishField", explicitBook, 1), 13);
+        var walkways = (IDictionary)Prop(finishedExplicit, "PermanentWalkways");
+        Check(((IList)Prop(finishedExplicit, "Plans")).Count == 0
+            && ((List<Point>)walkways["Farm"]).SequenceEqual(Tiles(explicitPlan, "Paths")),
+            "显式开田完工和隔日重载后仍保留走道");
         object book = Activator.CreateInstance(bookType);
         divided.GetType().GetProperty("Id").SetValue(divided, 1);
         var added = Call("RegisterField", book, divided);

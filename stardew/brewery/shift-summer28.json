@@ -1,0 +1,189 @@
+{
+  "opening": {
+    "cash": 121707,
+    "shipped_hops": 2171,
+    "shipped_ale": 216
+  },
+  "runs": [
+    {
+      "confirmed": {
+        "picked": 241,
+        "filled": 29,
+        "collected": 14,
+        "shipped_hops": 141,
+        "shipped_ale": 14,
+        "eaten_hops": 0,
+        "eaten_ale": 0,
+        "expected": 10962,
+        "received": 10962
+      },
+      "closing": {
+        "cash": 132669,
+        "shipped_hops": 2312,
+        "shipped_ale": 230
+      },
+      "actions": 42,
+      "counts": {
+        "travel_to": 1,
+        "collect_machines": 2,
+        "interact": 29,
+        "harvest_crops": 6,
+        "ship_items": 3,
+        "sleep": 1
+      },
+      "action_times_s": {
+        "travel_to": 3.417,
+        "collect_machines": 39.323,
+        "interact": 56.194,
+        "harvest_crops": 322.11,
+        "ship_items": 17.764,
+        "sleep": 22.043
+      },
+      "first_command_s": 14.4483,
+      "elapsed_s": 574.525,
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "mode": "旧版逐轮调用"
+    },
+    {
+      "confirmed": {
+        "picked": 241,
+        "filled": 29,
+        "collected": 14,
+        "shipped_hops": 141,
+        "shipped_ale": 14,
+        "eaten_hops": 0,
+        "eaten_ale": 0,
+        "expected": 10962,
+        "received": 10962
+      },
+      "closing": {
+        "cash": 132669,
+        "shipped_hops": 2312,
+        "shipped_ale": 230
+      },
+      "actions": 47,
+      "counts": {
+        "travel_to": 1,
+        "collect_machines": 2,
+        "interact": 29,
+        "harvest_crops": 11,
+        "ship_items": 3,
+        "sleep": 1
+      },
+      "action_times_s": {
+        "travel_to": 3.374,
+        "collect_machines": 34.339,
+        "interact": 55.926,
+        "harvest_crops": 349.292,
+        "ship_items": 17.817,
+        "sleep": 21.979
+      },
+      "first_command_s": 18.4109,
+      "elapsed_s": 503.507,
+      "decisions": [
+        {
+          "source": "local",
+          "error": "TimeoutExpired",
+          "seconds": 18.038,
+          "reason": "晨间生产安排",
+          "order": {
+            "first": "brew",
+            "batch": 24,
+            "review_minutes": 180
+          }
+        }
+      ],
+      "idle": [
+        [
+          69,
+          14
+        ]
+      ],
+      "ready_ale": [],
+      "blocked": [
+        [
+          69,
+          14
+        ]
+      ],
+      "issues": [],
+      "seconds_saved": 71.018,
+      "shortfall": {},
+      "mode": "开局同步超时后接管"
+    },
+    {
+      "confirmed": {
+        "picked": 241,
+        "filled": 29,
+        "collected": 14,
+        "shipped_hops": 141,
+        "shipped_ale": 14,
+        "eaten_hops": 0,
+        "eaten_ale": 0,
+        "expected": 10962,
+        "received": 10962
+      },
+      "closing": {
+        "cash": 132669,
+        "shipped_hops": 2312,
+        "shipped_ale": 230
+      },
+      "actions": 40,
+      "counts": {
+        "travel_to": 1,
+        "collect_machines": 2,
+        "interact": 29,
+        "harvest_crops": 4,
+        "ship_items": 3,
+        "sleep": 1
+      },
+      "action_times_s": {
+        "travel_to": 3.404,
+        "collect_machines": 29.524,
+        "interact": 65.039,
+        "harvest_crops": 320.61,
+        "ship_items": 17.772,
+        "sleep": 22.09
+      },
+      "first_command_s": 0.4327,
+      "elapsed_s": 463.205,
+      "game_elapsed_s": 462.831,
+      "decisions": [
+        {
+          "source": "claude-ds",
+          "models": [
+            "deepseek-v4.1-flash"
+          ],
+          "seconds": 49.732,
+          "reason": "晨间生产安排",
+          "order": {
+            "first": "harvest",
+            "batch": 72,
+            "review_minutes": 120
+          },
+          "applied": true,
+          "at": "07:10"
+        }
+      ],
+      "idle": [
+        [
+          69,
+          14
+        ]
+      ],
+      "ready_ale": [],
+      "blocked": [
+        [
+          69,
+          14
+        ]
+      ],
+      "issues": [],
+      "seconds_saved": 111.32,
+      "shortfall": {},
+      "mode": "后台决策"
+    }
+  ]
+}

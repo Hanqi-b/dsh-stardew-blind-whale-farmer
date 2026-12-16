@@ -112,19 +112,20 @@ namespace BlindWhaleFarmer
                 P("shared", "boolean", "联机时你是农场工人：不给坐标默认挨着自己小屋门口 10 格内的田扩（门口没田就在门口开第一块），不碰主机的田；传 true 才扩全农场最大的田", false),
                 P("force", "boolean", "强制开垦（允许在洒水器范围外、超过种子数或非农田开垦，一般不要用）", false));
 
-            Add("prepare_field", "按同一份图清障、从中心向外锄地、安放设备、播种。先 preview 看覆盖和走道，再用同样参数 execute；中断或补齐物资后按 get_state 的编号 resume。选 none 手浇，选等级即使缺洒水器也留位；稻草人也可预留。棚架自动留路，普通作物可要求行间走道。例子见 get_guide topic=种田。", 600,
+            Add("prepare_field", "按同一份图清障、锄地、安放设备、播种。先 preview，再用同样参数 execute；中断或补齐物资后用 plan_id resume。layout 支持指定种植格和永久走道；手浇显式布局按图执行，回执核对实际已种和待浇数。未传 layout 时自动规划。例子见 get_guide topic=种田。", 600,
                 j => () => a.PrepareField(OptStr(j,"mode") ?? "preview",OptInt(j,"plan_id"),
                     j["near"] == null ? null : NearPoint(j["near"]),OptInt(j,"x1"),OptInt(j,"y1"),OptInt(j,"x2"),OptInt(j,"y2"),
-                    OptInt(j,"count"),OptStr(j,"seed"),OptStr(j,"sprinkler") ?? "none",OptBool(j,"scarecrow") ?? false,OptStr(j,"path") ?? "auto"),
+                    OptInt(j,"count"),OptStr(j,"seed"),OptStr(j,"sprinkler") ?? "none",OptBool(j,"scarecrow") ?? false,OptStr(j,"path") ?? "auto",OptStr(j,"layout")),
                 P("mode","string","preview 只看图，execute 施工，resume 按编号续跑",false,new[] { "preview","execute","resume" },"preview"),
                 P("plan_id","integer","resume 用的编号",false), P("near","string","中心 x,y 或 me，和矩形二选一",false),
-                P("x1","integer","矩形一角 x",false), P("y1","integer","矩形一角 y",false),
+                P("x1","integer","矩形一角 x；有 layout 时为网格左上角 x",false), P("y1","integer","矩形一角 y；有 layout 时为网格左上角 y",false),
                 P("x2","integer","另一角 x",false), P("y2","integer","另一角 y",false),
                 P("count","integer","目标种植格 1～80；只给数量则挨已有田选区，农场工人按小屋边界",false),
                 P("seed","string","一种作物的种子名或背包序号；不填只整地",false),
                 P("sprinkler","string","none、basic、quality、iridium；自行选择留哪种喷头",false,new[] { "none","basic","quality","iridium" },"none"),
                 P("scarecrow","boolean","是否为现有稻草人保护不到的作物补位置",false),
-                P("path","string","auto 棚架自动留路，rows 普通作物也隔行留路",false,new[] { "auto","rows" },"auto"));
+                P("path","string","auto 棚架自动留路，rows 普通作物也隔行留路",false,new[] { "auto","rows" },"auto"),
+                P("layout","string","可选等宽网格，每行换行。E 唯一入口，= 连通永久走道，+ 种植，S 喷头，C 稻草人，. 保持原状。配合 x1、y1、seed；不传 near、x2、y2、count。",false));
 
             Add("plant_seeds", "在空耕地上批量播种（或施肥）。seed 是种子物品名或背包序号。有洒水器时优先只在洒水器覆盖范围内播种（含压力喷嘴），不往范围外乱种；无洒水器且不给区域时按同作物主田→空田→混种田→零散耕地顺延。想指定某块就传 x1,y1,x2,y2。", 300,
                 j => () => a.PlantSeeds(Str(j, "seed"), OptInt(j, "x1"), OptInt(j, "y1"), OptInt(j, "x2"), OptInt(j, "y2"), OptInt(j, "max") ?? 200, OptBool(j, "shared") ?? false),
@@ -220,6 +221,9 @@ namespace BlindWhaleFarmer
                 j => () => a.MapInfoTool(OptStr(j, "section"), OptBool(j, "all") ?? false),
                 P("section", "string", "只看一类：exits（出口）/ bridges（桥）/ doors（门），可以用逗号写几类；不填给全部", false),
                 P("all", "boolean", "true 时每类全部列出（默认每类最多 " + MapInfo.MaxEntriesPerSection + " 条，离你近的先）", false));
+
+            Add("farm_layout_snapshot", "只读农场布局 JSON 快照，供啤酒花布局规划脚本读取实际工具、障碍、橡树、耕地、洒水范围和补水站位；在农舍内也可查询，不移动、不施工。", 10,
+                j => () => a.FarmLayoutSnapshot());
 
             Add("take_items", "从箱子里取东西回背包。指定了物品时会在所有地点的箱子里找，箱子在别的地图就自己走过去（不用先 travel_to）；不传坐标优先用这张地图里有这样东西的箱子。结果会列出箱子里还有什么。", 300,
                 j => () => a.TakeItems(OptStr(j, "items"), OptInt(j, "x"), OptInt(j, "y"), OptInt(j, "count")),
@@ -621,7 +625,7 @@ namespace BlindWhaleFarmer
         public bool IsKnown(string name) => name is "update_notes" or "cancel_action" or "play_for" || specs.ContainsKey(name);
 
         /// <summary>只查信息、马上出结果的工具：内置 AI 在跑的时候 MCP 也能用（不占动作队列，不会打断它）。</summary>
-        public static readonly HashSet<string> ReadOnlyTools = new() { "gift_info", "bundle_info", "list_chests", "list_machines", "map_info", "museum_info", "storage_info", "craft_plan" };
+        public static readonly HashSet<string> ReadOnlyTools = new() { "gift_info", "bundle_info", "list_chests", "list_machines", "map_info", "farm_layout_snapshot", "museum_info", "storage_info", "craft_plan" };
 
         /// <summary>在主线程上直接跑一个只读工具，取它的第一个结果；不经过动作队列。</summary>
         public string Peek(string name, string arguments)
@@ -685,6 +689,9 @@ namespace BlindWhaleFarmer
             // 中止当前动作：不排队（动作通道正被占着），也不受游玩时长限制
             if (name == "cancel_action")
                 return await main.CancelForTool().ConfigureAwait(false);
+
+            if (name == "farm_layout_snapshot")
+                return await main.Invoke(() => Peek(name, arguments)).ConfigureAwait(false);
 
             if (Session != null)
             {
